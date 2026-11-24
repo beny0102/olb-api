@@ -9,13 +9,26 @@ import { GAME_STREAM_BUS, type GameStreamBus, type GameStreamBusMessage } from "
  * messages carry the same projection after an append. `seq` and `lastSeq` are
  * both present so a client can resume by the same cursor the log exposes.
  */
-export interface GameStreamMessage {
+export interface GameStreamSnapshot {
   type: "snapshot" | "state";
   gameId: string;
   seq: number;
   lastSeq: number;
   state: GameState;
 }
+
+/**
+ * Keeps proxies and idle TCP paths alive without inventing a game state. The
+ * viewer ignores unknown types, so this frame never changes the rendered board.
+ */
+export interface GameStreamHeartbeat {
+  type: "heartbeat";
+  gameId: string;
+  seq: number;
+  lastSeq: number;
+}
+
+export type GameStreamMessage = GameStreamSnapshot | GameStreamHeartbeat;
 
 export interface GameStreamUpdate {
   state: GameState;

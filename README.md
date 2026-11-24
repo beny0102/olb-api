@@ -113,7 +113,26 @@ it before `up` and rebuild the web image if it changes. `REQUIRE_REDIS=1` makes
 startup and login fail closed when Redis is missing or unreachable. If Redis
 goes down at runtime, live SSE degrades to the viewer's polling fallback; game
 data already in Postgres is unaffected. The API health endpoint reports
-`realtime.mode` and `realtime.connected`.
+`realtime.mode`, `realtime.connected` and `realtime.sse` (`active`/`max`).
+
+Each API process caps concurrent SSE streams at `SSE_MAX_CONNECTIONS` (default
+500) and sends a `heartbeat` frame every `SSE_HEARTBEAT_MS` (default 15000). A
+connection over the cap gets `503`, which the viewer treats as a stream failure
+and falls back to 3-second polling. Probe a live game before raising the cap:
+
+```bash
+BASE_URL=http://127.0.0.1:3601 GAME_ID=<live-game-uuid> \
+  CONNECTIONS=100 EVENTS=20 node deploy/sse-load.mjs
+
+# Or split streams and writes across both replicas inside the scaled network.
+BASE_URLS=http://api-1:3001,http://api-2:3001 GAME_ID=<live-game-uuid> \
+  CONNECTIONS=500 EVENTS=20 HOLD_MS=20000 node deploy/sse-load.mjs
+```
+
+The 2026-11-23 local run with 500 streams split 250/250 across two replicas
+measured p95 44.6 ms across 10,500 frames, then 500 heartbeats in a 20-second
+idle soak with no stream errors. See
+[the SSE load report](https://github.com/beny0102/olb/blob/main/docs/sse-load-2026-11-23.md).
 
 Back up Postgres only; Redis holds no durable game data. In the scaled project
 the database container is `olb-scaled-db-1`:
@@ -267,7 +286,7 @@ in `/score` on the web origin and move through its Export/Import controls.
 | GET | `/games/:id/state` | Projection folded from the whole log |
 | GET | `/games/:id/boxscore` | Runs, hits, errors, linescore and per-player batting/pitching lines derived from the log |
 | GET | `/games/:id/events?fromSeq=N` | Event log from a sequence number |
-| GET | `/games/:id/stream` | SSE: initial `snapshot`, then `state` after each append |
+| GET | `/games/:id/stream` | SSE: initial `snapshot`, `state` after each append, periodic `heartbeat` |
 | POST | `/games/:id/events` | Append one event |
 | POST | `/games/:id/proposals` | Propose a play (two-person mode) |
 | GET | `/games/:id/proposals?status=open\|accepted\|rejected\|all` | List proposals, default `open` |

@@ -10,11 +10,12 @@ import {
   UseGuards,
   type MessageEvent,
 } from "@nestjs/common";
-import { map, type Observable } from "rxjs";
+import { finalize, map, type Observable } from "rxjs";
 import { AuthGuard, CurrentAuth } from "../auth/auth.guard.js";
 import type { AuthContext } from "../auth/auth.service.js";
 import { GameAccessService } from "./game-access.service.js";
 import { GamesService } from "./games.service.js";
+import { SseConnectionsService } from "./sse-connections.service.js";
 
 function parseFromSeq(value: string | undefined): number {
   if (value === undefined) return 0;
@@ -28,6 +29,8 @@ export class GamesController {
   constructor(
     @Inject(GamesService) private readonly games: GamesService,
     @Inject(GameAccessService) private readonly access: GameAccessService,
+    @Inject(SseConnectionsService)
+    private readonly connections: SseConnectionsService,
   ) {}
 
   @Post()
@@ -81,8 +84,17 @@ export class GamesController {
 
   @Sse(":id/stream")
   async stream(@Param("id") id: string): Promise<Observable<MessageEvent>> {
-    const messages = await this.games.streamGame(id);
-    return messages.pipe(map((data): MessageEvent => ({ data })));
+    const release = this.connections.acquire();
+    try {
+      const messages = await this.games.streamGame(id);
+      return messages.pipe(
+        finalize(release),
+        map((data): MessageEvent => ({ data })),
+      );
+    } catch (error) {
+      release();
+      throw error;
+    }
   }
 
   @Get(":id")

@@ -33,6 +33,8 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-olb}@postgres:5432/${POSTGRES_DB:-olb}
       PORT: "3001"
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3200}
+      SSE_MAX_CONNECTIONS: ${SSE_MAX_CONNECTIONS:-500}
+      SSE_HEARTBEAT_MS: ${SSE_HEARTBEAT_MS:-15000}
     depends_on:
       postgres:
         condition: service_healthy

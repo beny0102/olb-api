@@ -20,6 +20,7 @@ import { GamesController } from "./games/games.controller.js";
 import { GamesService } from "./games/games.service.js";
 import { createGameStreamBus, GAME_STREAM_BUS } from "./games/game-stream.bus.js";
 import { GameStreamService } from "./games/game-stream.service.js";
+import { SseConnectionsService } from "./games/sse-connections.service.js";
 import { ProposalsController } from "./games/proposals.controller.js";
 import { ProposalsService } from "./games/proposals.service.js";
 import { StandingsController } from "./games/standings.controller.js";
@@ -72,6 +73,7 @@ import { TransferService } from "./transfer/transfer.service.js";
         ),
     },
     GameStreamService,
+    SseConnectionsService,
     ProposalsService,
     LeagueService,
     StatsService,

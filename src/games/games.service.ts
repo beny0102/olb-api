@@ -7,7 +7,7 @@ import {
 } from "@nestjs/common";
 import { parseEvent } from "@olb/contract";
 import type { Event } from "@olb/contract/types";
-import { filter, map, merge, of, type Observable } from "rxjs";
+import { filter, interval, map, merge, of, type Observable } from "rxjs";
 import {
   foldBoxScore,
   foldEvents,
@@ -21,10 +21,21 @@ import { isUuidV7, uuidv7 } from "../domain/uuid7.js";
 import { GameNotFoundError } from "../store/errors.js";
 import { LEAGUE_STORE, type LeagueStore } from "../store/league.store.js";
 import { EVENT_STORE, type EventStore, type GameRecord } from "../store/store.js";
-import { GameStreamService, type GameStreamMessage } from "./game-stream.service.js";
+import {
+  GameStreamService,
+  type GameStreamHeartbeat,
+  type GameStreamMessage,
+  type GameStreamSnapshot,
+} from "./game-stream.service.js";
 
 const MAX_NAME = 120;
 const MAX_VENUE = 200;
+const DEFAULT_SSE_HEARTBEAT_MS = 15_000;
+
+function heartbeatIntervalMs(): number {
+  const parsed = Number(process.env.SSE_HEARTBEAT_MS ?? DEFAULT_SSE_HEARTBEAT_MS);
+  return Number.isInteger(parsed) && parsed >= 1_000 ? parsed : DEFAULT_SSE_HEARTBEAT_MS;
+}
 const ISO_TIMESTAMP =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
 const END_REASONS = [
@@ -345,7 +356,15 @@ export class GamesService {
       filter((update) => update.state.lastSeq > snapshotState.lastSeq),
       map((update) => this.streamMessage("state", id, update.state)),
     );
-    return merge(snapshot, updates);
+    const heartbeat = interval(heartbeatIntervalMs()).pipe(
+      map((): GameStreamHeartbeat => ({
+        type: "heartbeat",
+        gameId: id,
+        seq: snapshotState.lastSeq,
+        lastSeq: snapshotState.lastSeq,
+      })),
+    );
+    return merge(snapshot, updates, heartbeat);
   }
 
   /**
@@ -398,10 +417,10 @@ export class GamesService {
   }
 
   private streamMessage(
-    type: GameStreamMessage["type"],
+    type: GameStreamSnapshot["type"],
     gameId: string,
     state: GameState,
-  ): GameStreamMessage {
+  ): GameStreamSnapshot {
     return { type, gameId, seq: state.lastSeq, lastSeq: state.lastSeq, state };
   }
 
