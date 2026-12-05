@@ -4,7 +4,11 @@
 #   ./deploy/up.sh
 #   PUBLIC_HOST=127.0.0.1 API_PORT=3401 WEB_PORT=3400 \
 #     DATABASE_URL=postgres://postgres:olb@127.0.0.1:5432/olb ./deploy/up.sh
+#   SEED=1 SEED_ADMIN_PASSWORD=... SEED_NORTE_PASSWORD=... \
+#     SEED_TIBURONES_PASSWORD=... SEED_VERIFIER_PASSWORD=... ./deploy/up.sh
 #
+# Seeding is opt-in. When SEED=1 every seed password must be supplied through
+# its environment variable; there is no demo password fallback.
 # The script builds the contract, the API and the web app, starts the API first,
 # waits for /health, then starts web and waits for /. The scorer is part of the
 # web app at /score, so there is no separate scorer process. PIDs and logs live
@@ -19,7 +23,7 @@ PUBLIC_HOST=${PUBLIC_HOST:-arch-server.tailc46b97.ts.net}
 API_PORT=${API_PORT:-3001}
 WEB_PORT=${WEB_PORT:-3000}
 DATABASE_URL=${DATABASE_URL:-postgres://postgres:olb@127.0.0.1:5432/olb}
-SEED=${SEED:-1}
+SEED=${SEED:-0}
 RUN_DIR=${RUN_DIR:-$SCRIPT_DIR/run}
 LOG_DIR=${LOG_DIR:-$SCRIPT_DIR/logs}
 
@@ -46,6 +50,15 @@ case "$SEED" in
     exit 1
     ;;
 esac
+
+if [ "$SEED" = "1" ]; then
+  for var in SEED_ADMIN_PASSWORD SEED_NORTE_PASSWORD SEED_TIBURONES_PASSWORD SEED_VERIFIER_PASSWORD; do
+    if [ -z "${!var:-}" ]; then
+      echo "up.sh: SEED=1 requires $var; demo passwords are no longer built in." >&2
+      exit 1
+    fi
+  done
+fi
 
 mkdir -p "$RUN_DIR" "$LOG_DIR"
 
@@ -183,12 +196,12 @@ start_next web "$WORKSPACE/olb-web" "$WEB_PORT"
 wait_for_url "http://127.0.0.1:${WEB_PORT}/" "web"
 
 if [ "$SEED" = "1" ]; then
-  echo "==> seeding league catalog and demo users (idempotent)"
+  echo "==> seeding league catalog and users (create-only)"
   DATABASE_URL="$DATABASE_URL" npm --prefix "$ROOT" run seed:league
-  echo "==> seeding the completed league game (idempotent)"
+  echo "==> seeding the completed league game (create-only)"
   API_URL="http://127.0.0.1:${API_PORT}" npm --prefix "$ROOT" run seed:full
 else
-  echo "==> SEED=0, skipping seeds"
+  echo "==> SEED=0, skipping seeds (set SEED=1 to create demo data)"
 fi
 
 trap - EXIT

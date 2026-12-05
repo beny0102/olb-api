@@ -226,4 +226,23 @@ describe("league store (memory)", () => {
     }
     expect(games).toHaveLength(8);
   });
+
+  it("does not rewrite an existing player or duplicate rows on a second run", async () => {
+    const players = await store.listPlayersByOrganization(SEED_ORGANIZATION_ID);
+    const player = players[0]!;
+    await store.updatePlayer({ ...player, namePublic: true });
+
+    const organizationCount = (await store.listOrganizations()).length;
+    const playerCount = (
+      await store.listPlayersByOrganization(SEED_ORGANIZATION_ID)
+    ).length;
+
+    await seedLeague(store);
+
+    expect((await store.getPlayer(player.id))?.namePublic).toBe(true);
+    expect(await store.listOrganizations()).toHaveLength(organizationCount);
+    expect(await store.listPlayersByOrganization(SEED_ORGANIZATION_ID)).toHaveLength(
+      playerCount,
+    );
+  });
 });

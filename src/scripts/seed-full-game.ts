@@ -19,7 +19,6 @@ import {
 
 const API_URL = (process.env.API_URL ?? "http://127.0.0.1:3001").replace(/\/$/, "");
 const ADMIN_EMAIL = process.env.SEED_ADMIN_EMAIL ?? "admin@liga-metropolitana.olb";
-const ADMIN_PASSWORD = process.env.SEED_ADMIN_PASSWORD ?? "olb-demo-admin";
 
 const SEASON_ID = SEED_SEASON_ID;
 const COMPETITION_ID = SEED_COMPETITION_IDS[0];
@@ -347,9 +346,14 @@ class GameDrafts {
 async function main(): Promise<void> {
   console.log(`full game seed against ${API_URL}`);
 
+  const password = process.env.SEED_ADMIN_PASSWORD;
+  if (!password) {
+    throw new Error("SEED_ADMIN_PASSWORD is required to run seed:full");
+  }
+
   const login = await post<LoginResult>("/auth/login", {
     email: ADMIN_EMAIL,
-    password: ADMIN_PASSWORD,
+    password,
   });
   if (typeof login.token !== "string" || login.token.length === 0) {
     throw new Error("login did not return a token");

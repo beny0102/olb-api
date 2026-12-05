@@ -6,6 +6,7 @@ import { PostgresAuthStore } from "../src/auth/postgres-auth.store.js";
 import { seedLeague } from "../src/scripts/league-seed.js";
 import { runMigrations } from "../src/store/migrations.js";
 import { PostgresLeagueStore } from "../src/store/postgres-league.store.js";
+import { TEST_SEED_PASSWORDS } from "./support/auth.js";
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 const schema = `olb_migrations_${process.pid}`;
@@ -91,9 +92,9 @@ describe.skipIf(!databaseUrl)("migrations and seed (postgres)", () => {
     const store = new PostgresLeagueStore(pool);
     const authStore = new PostgresAuthStore(pool);
     await seedLeague(store);
-    await seedAuth(authStore);
+    await seedAuth(authStore, TEST_SEED_PASSWORDS);
     await seedLeague(store);
-    await seedAuth(authStore);
+    await seedAuth(authStore, TEST_SEED_PASSWORDS);
 
     const { rows } = await pool.query<CountsRow>(
       `SELECT

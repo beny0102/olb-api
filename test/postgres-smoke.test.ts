@@ -16,6 +16,7 @@ import {
 import { LEAGUE_STORE, type LeagueStore } from "../src/store/league.store.js";
 import { PG_POOL } from "../src/store/pg.js";
 import { SseClient } from "./support/sse.js";
+import { TEST_SEED_PASSWORDS } from "./support/auth.js";
 
 const enabled = Boolean(process.env.TEST_DATABASE_URL);
 const FULL_GAME_ID = "0192f3d0-0000-7000-8000-000000000201";
@@ -53,7 +54,7 @@ describe.skipIf(!enabled)("Postgres smoke", () => {
 
     const league = app.get<LeagueStore>(LEAGUE_STORE);
     await seedLeague(league);
-    await seedAuth(app.get<AuthStore>(AUTH_STORE));
+    await seedAuth(app.get<AuthStore>(AUTH_STORE), TEST_SEED_PASSWORDS);
 
     const loggedIn = await request(app.getHttpServer())
       .post("/auth/login")

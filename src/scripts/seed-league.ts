@@ -1,5 +1,9 @@
 import { seedLeague } from "./league-seed.js";
-import { seedAuth, SEED_AUTH_EMAILS } from "../auth/auth-seed.js";
+import {
+  seedAuth,
+  seedPasswordsFromEnv,
+  SEED_AUTH_EMAILS,
+} from "../auth/auth-seed.js";
 import { PostgresAuthStore } from "../auth/postgres-auth.store.js";
 import { runMigrations } from "../store/migrations.js";
 import { createPool } from "../store/pg.js";
@@ -13,6 +17,7 @@ async function main(): Promise<void> {
 
   const pool = createPool(url);
   try {
+    const passwords = seedPasswordsFromEnv();
     const applied = await runMigrations(pool);
     if (applied.length > 0) {
       console.log(`applied migrations: ${applied.join(", ")}`);
@@ -22,7 +27,7 @@ async function main(): Promise<void> {
     await seedLeague(store);
 
     const authStore = new PostgresAuthStore(pool);
-    await seedAuth(authStore);
+    await seedAuth(authStore, passwords);
 
     const organizations = await store.listOrganizations();
     const organization = organizations[0];

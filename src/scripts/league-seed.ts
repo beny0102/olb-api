@@ -266,23 +266,32 @@ const GAMES: GameSeed[] = [
   },
 ];
 
+/**
+ * Seeds are create-only. A second run fills missing rows but never rewrites an
+ * existing one, so an operator edit or a recorded consent survives a reboot.
+ */
 export async function seedLeague(store: LeagueStore): Promise<void> {
-  await store.upsertOrganization({
-    id: SEED_ORGANIZATION_ID,
-    name: "Liga Metropolitana",
-    slug: "liga-metropolitana",
-    createdAt: SEED_CREATED_AT,
-  });
+  const organizations = await store.listOrganizations();
+  if (!organizations.some((row) => row.id === SEED_ORGANIZATION_ID)) {
+    await store.upsertOrganization({
+      id: SEED_ORGANIZATION_ID,
+      name: "Liga Metropolitana",
+      slug: "liga-metropolitana",
+      createdAt: SEED_CREATED_AT,
+    });
+  }
 
-  await store.upsertSeason({
-    id: SEED_SEASON_ID,
-    organizationId: SEED_ORGANIZATION_ID,
-    name: "2026",
-    year: 2026,
-    status: "active",
-    startsOn: SEASON_START,
-    endsOn: "2026-11-30",
-  });
+  if (!(await store.getSeason(SEED_SEASON_ID))) {
+    await store.upsertSeason({
+      id: SEED_SEASON_ID,
+      organizationId: SEED_ORGANIZATION_ID,
+      name: "2026",
+      year: 2026,
+      status: "active",
+      startsOn: SEASON_START,
+      endsOn: "2026-11-30",
+    });
+  }
 
   const competitions = [
     {
@@ -306,10 +315,13 @@ export async function seedLeague(store: LeagueStore): Promise<void> {
   ];
 
   for (const competition of competitions) {
-    await store.upsertCompetition(competition);
+    if (!(await store.getCompetition(competition.id))) {
+      await store.upsertCompetition(competition);
+    }
   }
 
   for (const team of TEAMS) {
+    if (await store.getTeam(team.id)) continue;
     await store.upsertTeam({
       id: team.id,
       organizationId: SEED_ORGANIZATION_ID,
@@ -324,39 +336,46 @@ export async function seedLeague(store: LeagueStore): Promise<void> {
     const teamSeasonId = SEED_TEAM_SEASON_IDS[teamIndex]!;
     const competitionId = SEED_COMPETITION_IDS[team.competitionIndex]!;
 
-    await store.upsertTeamSeason({
-      id: teamSeasonId,
-      teamId: team.id,
-      seasonId: SEED_SEASON_ID,
-      competitionId,
-      name: team.name,
-      abbreviation: team.abbreviation,
-    });
+    if (!(await store.getTeamSeason(teamSeasonId))) {
+      await store.upsertTeamSeason({
+        id: teamSeasonId,
+        teamId: team.id,
+        seasonId: SEED_SEASON_ID,
+        competitionId,
+        name: team.name,
+        abbreviation: team.abbreviation,
+      });
+    }
 
     for (let playerIndex = 0; playerIndex < FIRST_NAMES.length; playerIndex += 1) {
       const playerId = id(100 + teamIndex * FIRST_NAMES.length + playerIndex);
       const firstName = FIRST_NAMES[playerIndex]!;
       const lastName = SURNAMES[teamIndex * FIRST_NAMES.length + playerIndex]!;
 
-      await store.upsertPlayer({
-        id: playerId,
-        organizationId: SEED_ORGANIZATION_ID,
-        firstName,
-        lastName,
-        namePublic: false,
-        createdAt: SEED_CREATED_AT,
-      });
+      if (!(await store.getPlayer(playerId))) {
+        await store.upsertPlayer({
+          id: playerId,
+          organizationId: SEED_ORGANIZATION_ID,
+          firstName,
+          lastName,
+          namePublic: false,
+          createdAt: SEED_CREATED_AT,
+        });
+      }
 
-      await store.upsertRosterEntry({
-        id: id(300 + teamIndex * FIRST_NAMES.length + playerIndex),
-        teamSeasonId,
-        playerId,
-        jersey: JERSEYS[(teamIndex + playerIndex) % JERSEYS.length]!,
-        primaryPosition: POSITIONS[playerIndex]!,
-        eligibilityStart: SEASON_START,
-        eligibilityEnd: null,
-        status: "active",
-      });
+      const rosterEntryId = id(300 + teamIndex * FIRST_NAMES.length + playerIndex);
+      if (!(await store.getRosterEntry(rosterEntryId))) {
+        await store.upsertRosterEntry({
+          id: rosterEntryId,
+          teamSeasonId,
+          playerId,
+          jersey: JERSEYS[(teamIndex + playerIndex) % JERSEYS.length]!,
+          primaryPosition: POSITIONS[playerIndex]!,
+          eligibilityStart: SEASON_START,
+          eligibilityEnd: null,
+          status: "active",
+        });
+      }
     }
   }
 
@@ -365,24 +384,26 @@ export async function seedLeague(store: LeagueStore): Promise<void> {
     const away = TEAMS[game.away]!;
     const gameId = id(200 + gameIndex);
 
-    await store.upsertGame({
-      id: gameId,
-      seasonId: SEED_SEASON_ID,
-      competitionId: SEED_COMPETITION_IDS[game.competitionIndex]!,
-      homeTeamSeasonId: SEED_TEAM_SEASON_IDS[game.home]!,
-      awayTeamSeasonId: SEED_TEAM_SEASON_IDS[game.away]!,
-      homeTeam: home.name,
-      awayTeam: away.name,
-      scheduledStart: game.scheduledStart,
-      venue: home.venue,
-      coverage: game.summary ? "summary" : "full",
-      dataSource: game.summary ? "import" : "official",
-      rulesProfile: null,
-      createdAt: SEED_CREATED_AT,
-      lastSeq: -1,
-    });
+    if (!(await store.getGame(gameId))) {
+      await store.upsertGame({
+        id: gameId,
+        seasonId: SEED_SEASON_ID,
+        competitionId: SEED_COMPETITION_IDS[game.competitionIndex]!,
+        homeTeamSeasonId: SEED_TEAM_SEASON_IDS[game.home]!,
+        awayTeamSeasonId: SEED_TEAM_SEASON_IDS[game.away]!,
+        homeTeam: home.name,
+        awayTeam: away.name,
+        scheduledStart: game.scheduledStart,
+        venue: home.venue,
+        coverage: game.summary ? "summary" : "full",
+        dataSource: game.summary ? "import" : "official",
+        rulesProfile: null,
+        createdAt: SEED_CREATED_AT,
+        lastSeq: -1,
+      });
+    }
 
-    if (game.summary) {
+    if (game.summary && !(await store.getGameSummary(gameId))) {
       await store.upsertGameSummary({
         gameId,
         homeScore: game.summary.homeScore,

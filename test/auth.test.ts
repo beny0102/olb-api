@@ -10,9 +10,10 @@ import { hashPassword } from "../src/auth/passwords.js";
 import { GameNotFoundFilter } from "../src/filters/game-not-found.filter.js";
 import { seedLeague } from "../src/scripts/league-seed.js";
 import { LEAGUE_STORE, type LeagueStore } from "../src/store/league.store.js";
+import { TEST_SEED_PASSWORDS } from "./support/auth.js";
 
 const ADMIN_EMAIL = SEED_AUTH_EMAILS[0];
-const ADMIN_PASSWORD = "olb-demo-admin";
+const ADMIN_PASSWORD = TEST_SEED_PASSWORDS.admin;
 
 let app: INestApplication;
 let authStore: AuthStore;
@@ -27,7 +28,7 @@ beforeAll(async () => {
 
   await seedLeague(app.get<LeagueStore>(LEAGUE_STORE));
   authStore = app.get<AuthStore>(AUTH_STORE);
-  await seedAuth(authStore);
+  await seedAuth(authStore, TEST_SEED_PASSWORDS);
 });
 
 afterAll(async () => {
@@ -96,6 +97,20 @@ describe("auth login", () => {
       .post("/auth/login")
       .send({ email: ADMIN_EMAIL })
       .expect(400);
+  });
+
+  it("still logs in a password that predates the policy", async () => {
+    const email = "legacy@liga-metropolitana.olb";
+    await authStore.createUser({
+      id: "0192f3d0-0000-7000-8002-000000000099",
+      email,
+      name: "Legacy User",
+      passwordHash: hashPassword("old-short"),
+      status: "active",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    await login(email, "old-short").expect(200);
   });
 
   it("answers 429 after five failed attempts for one identity", async () => {
@@ -179,5 +194,24 @@ describe("guarded auth endpoints", () => {
       .expect(200);
 
     await request(app.getHttpServer()).post("/auth/logout").expect(401);
+  });
+
+  it("creates missing seed rows without resetting an existing identity", async () => {
+    const admin = await authStore.getUserByEmail(ADMIN_EMAIL);
+    expect(admin).not.toBeNull();
+    const rotatedHash = hashPassword("rotated-admin-password-1");
+    await authStore.setPasswordHash(admin!.id, rotatedHash);
+    const membershipsBefore = await authStore.listMemberships(admin!.id);
+
+    await seedAuth(authStore, {
+      ...TEST_SEED_PASSWORDS,
+      admin: "another-admin-password-1",
+    });
+
+    const after = await authStore.getUserByEmail(ADMIN_EMAIL);
+    expect(after?.passwordHash).toBe(rotatedHash);
+    expect(await authStore.listMemberships(admin!.id)).toHaveLength(
+      membershipsBefore.length,
+    );
   });
 });

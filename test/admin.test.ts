@@ -15,6 +15,7 @@ import {
   seedLeague,
 } from "../src/scripts/league-seed.js";
 import { LEAGUE_STORE, type LeagueStore } from "../src/store/league.store.js";
+import { TEST_SEED_PASSWORDS } from "./support/auth.js";
 
 const ADMIN_EMAIL = SEED_AUTH_EMAILS[0];
 const NORTE_EMAIL = SEED_AUTH_EMAILS[1];
@@ -48,7 +49,7 @@ beforeAll(async () => {
   await app.init();
 
   await seedLeague(app.get<LeagueStore>(LEAGUE_STORE));
-  await seedAuth(app.get<AuthStore>(AUTH_STORE));
+  await seedAuth(app.get<AuthStore>(AUTH_STORE), TEST_SEED_PASSWORDS);
 
   const authStore = app.get<AuthStore>(AUTH_STORE);
   const scorer = await authStore.upsertUser({

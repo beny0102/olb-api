@@ -11,7 +11,7 @@
  * Optional:
  *   BASE_URLS comma-separated replicas or one gateway, default http://127.0.0.1:3601
  *   EMAIL     default admin@liga-metropolitana.olb
- *   PASSWORD  default olb-demo-admin
+ *   PASSWORD  required; the seeded admin password
  *   CONNECTIONS default 50
  *   EVENTS      default 10
  *   TIMEOUT_MS  default 30000
@@ -23,7 +23,7 @@ const BASE_URLS = (process.env.BASE_URLS ?? process.env.BASE_URL ?? "http://127.
   .filter(Boolean);
 const GAME_ID = process.env.GAME_ID;
 const EMAIL = process.env.EMAIL ?? "admin@liga-metropolitana.olb";
-const PASSWORD = process.env.PASSWORD ?? "olb-demo-admin";
+const PASSWORD = process.env.PASSWORD;
 const CONNECTIONS = positiveInt("CONNECTIONS", 50);
 const EVENTS = positiveInt("EVENTS", 10);
 const TIMEOUT_MS = positiveInt("TIMEOUT_MS", 30_000);
@@ -31,6 +31,10 @@ const HOLD_MS = nonNegativeInt("HOLD_MS", 0);
 
 if (!GAME_ID) {
   console.error("GAME_ID is required");
+  process.exit(2);
+}
+if (!PASSWORD) {
+  console.error("PASSWORD is required");
   process.exit(2);
 }
 

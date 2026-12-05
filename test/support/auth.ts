@@ -12,9 +12,17 @@ export const TIBURONES_PASSWORD = "olb-demo-tiburones";
 export const VERIFIER_EMAIL = SEED_AUTH_EMAILS[3];
 export const VERIFIER_PASSWORD = "olb-demo-verificador";
 
+/** Test-only credentials; the API no longer compiles any default password. */
+export const TEST_SEED_PASSWORDS = {
+  admin: ADMIN_PASSWORD,
+  norte: NORTE_PASSWORD,
+  tiburones: TIBURONES_PASSWORD,
+  verifier: VERIFIER_PASSWORD,
+} as const;
+
 /** Seeds the demo identities into the memory auth store of `app`. */
 export async function seedTestAuth(app: INestApplication): Promise<void> {
-  await seedAuth(app.get(AUTH_STORE));
+  await seedAuth(app.get(AUTH_STORE), TEST_SEED_PASSWORDS);
 }
 
 /** Logs in through the real endpoint and returns the bearer token. */
