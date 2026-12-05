@@ -1,0 +1,130 @@
+import { describe, expect, it } from "vitest";
+import {
+  ConfigError,
+  DEFAULT_LOG_LEVELS,
+  DEFAULT_PORT,
+  DEFAULT_SSE_HEARTBEAT_MS,
+  DEFAULT_SSE_MAX_CONNECTIONS,
+  DEFAULT_SSE_MAX_PER_IP,
+  loadConfig,
+} from "../src/config/config.js";
+
+describe("startup configuration", () => {
+  it("applies safe defaults outside production", () => {
+    const config = loadConfig({});
+
+    expect(config).toMatchObject({
+      nodeEnv: "development",
+      isProduction: false,
+      port: DEFAULT_PORT,
+      databaseUrl: null,
+      pgSsl: false,
+      redisUrl: null,
+      requireRedis: false,
+      trustProxyHops: false,
+      corsOrigins: ["http://localhost:3000", "http://127.0.0.1:3000"],
+      sseMaxConnections: DEFAULT_SSE_MAX_CONNECTIONS,
+      sseMaxPerIp: DEFAULT_SSE_MAX_PER_IP,
+      sseHeartbeatMs: DEFAULT_SSE_HEARTBEAT_MS,
+      metricsEnabled: false,
+      metricsToken: null,
+      logLevels: [...DEFAULT_LOG_LEVELS],
+    });
+    expect(config.instanceId.length).toBeGreaterThan(0);
+  });
+
+  it("parses explicit values with their real types", () => {
+    const config = loadConfig({
+      NODE_ENV: "production",
+      DATABASE_URL: "postgres://olb:olb@db:5432/olb",
+      REDIS_URL: "redis://cache:6379",
+      REQUIRE_REDIS: "1",
+      PGSSL: "true",
+      PORT: "3001",
+      CORS_ORIGIN: "https://olb.example, https://admin.example",
+      TRUST_PROXY: "2",
+      SSE_MAX_CONNECTIONS: "40",
+      SSE_MAX_PER_IP: "4",
+      SSE_HEARTBEAT_MS: "5000",
+      INSTANCE_ID: "api-1",
+      METRICS_ENABLED: "1",
+      METRICS_TOKEN: "metrics-secret",
+      LOG_LEVEL: "error,warn",
+      SETUP_TOKEN: "setup-token-value-123",
+      ALLOW_KNOWN_DEMO_PASSWORDS: "true",
+    });
+
+    expect(config).toMatchObject({
+      isProduction: true,
+      port: 3001,
+      requireRedis: true,
+      pgSsl: true,
+      trustProxyHops: 2,
+      sseMaxConnections: 40,
+      sseMaxPerIp: 4,
+      sseHeartbeatMs: 5000,
+      instanceId: "api-1",
+      metricsEnabled: true,
+      metricsToken: "metrics-secret",
+      logLevels: ["error", "warn"],
+      setupToken: "setup-token-value-123",
+      allowKnownDemoPasswords: true,
+    });
+  });
+
+  it("requires the database and an explicit CORS allowlist in production", () => {
+    try {
+      loadConfig({ NODE_ENV: "production" });
+      expect.fail("configuration should have failed");
+    } catch (error) {
+      expect(error).toBeInstanceOf(ConfigError);
+      const problems = (error as ConfigError).problems.join("\n");
+      expect(problems).toContain("DATABASE_URL is required in production");
+      expect(problems).toContain("CORS_ORIGIN is required in production");
+    }
+  });
+
+  it("reports every invalid value at once without echoing secrets", () => {
+    try {
+      loadConfig({
+        NODE_ENV: "staging",
+        DATABASE_URL: "mysql://user:supersecret@db/olb",
+        REDIS_URL: "http://cache:6379",
+        REQUIRE_REDIS: "1",
+        PORT: "0",
+        SSE_MAX_CONNECTIONS: "-1",
+        SSE_MAX_PER_IP: "nope",
+        SSE_HEARTBEAT_MS: "500",
+        TRUST_PROXY: "gateway",
+        METRICS_ENABLED: "sometimes",
+        LOG_LEVEL: "loud",
+      });
+      expect.fail("configuration should have failed");
+    } catch (error) {
+      expect(error).toBeInstanceOf(ConfigError);
+      const problems = (error as ConfigError).problems.join("\n");
+      expect(problems).toContain("NODE_ENV");
+      expect(problems).toContain("DATABASE_URL");
+      expect(problems).toContain("REDIS_URL");
+      expect(problems).toContain("REDIS_URL is required when REQUIRE_REDIS");
+      expect(problems).toContain("PORT");
+      expect(problems).toContain("SSE_MAX_CONNECTIONS");
+      expect(problems).toContain("SSE_MAX_PER_IP");
+      expect(problems).toContain("SSE_HEARTBEAT_MS");
+      expect(problems).toContain("TRUST_PROXY");
+      expect(problems).toContain("METRICS_ENABLED");
+      expect(problems).toContain("LOG_LEVEL");
+      expect(problems).not.toContain("supersecret");
+    }
+  });
+
+  it("accepts the documented TRUST_PROXY spellings and rejects unsafe values", () => {
+    expect(loadConfig({ TRUST_PROXY: "true" }).trustProxyHops).toBe(1);
+    expect(loadConfig({ TRUST_PROXY: "1" }).trustProxyHops).toBe(1);
+    expect(loadConfig({ TRUST_PROXY: "3" }).trustProxyHops).toBe(3);
+    expect(loadConfig({ TRUST_PROXY: "false" }).trustProxyHops).toBe(false);
+    expect(loadConfig({ TRUST_PROXY: "0" }).trustProxyHops).toBe(false);
+    expect(() => loadConfig({ TRUST_PROXY: "33" })).toThrow(ConfigError);
+    expect(() => loadConfig({ TRUST_PROXY: "all" })).toThrow(ConfigError);
+  });
+});

@@ -1,18 +1,14 @@
 import {
   HttpException,
   HttpStatus,
+  Inject,
   Injectable,
+  Optional,
   ServiceUnavailableException,
 } from "@nestjs/common";
+import { APP_CONFIG, loadConfig, type AppConfig } from "../config/config.js";
 
-const DEFAULT_MAX_CONNECTIONS = 500;
-const DEFAULT_MAX_CONNECTIONS_PER_IP = 20;
 const RETRY_AFTER_SECONDS = 5;
-
-function configuredPositive(name: string, fallback: number): number {
-  const parsed = Number(process.env[name] ?? fallback);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
-}
 
 /** Thrown when one client address already holds its share of stream slots. */
 export class SsePerIpLimitException extends HttpException {
@@ -36,16 +32,17 @@ export class SsePerIpLimitException extends HttpException {
  */
 @Injectable()
 export class SseConnectionsService {
-  readonly max = configuredPositive(
-    "SSE_MAX_CONNECTIONS",
-    DEFAULT_MAX_CONNECTIONS,
-  );
-  readonly maxPerIp = configuredPositive(
-    "SSE_MAX_PER_IP",
-    DEFAULT_MAX_CONNECTIONS_PER_IP,
-  );
+  readonly max: number;
+  readonly maxPerIp: number;
   private active = 0;
   private readonly activeByIp = new Map<string, number>();
+
+  constructor(
+    @Optional() @Inject(APP_CONFIG) config: AppConfig = loadConfig(),
+  ) {
+    this.max = config.sseMaxConnections;
+    this.maxPerIp = config.sseMaxPerIp;
+  }
 
   acquire(ip: string): () => void {
     if (this.active >= this.max) {

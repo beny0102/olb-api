@@ -1,12 +1,12 @@
-import { Inject, Injectable, type OnModuleDestroy, type OnModuleInit } from "@nestjs/common";
+import { Inject, Injectable, Optional, type OnModuleDestroy, type OnModuleInit } from "@nestjs/common";
 import type {
   HeartbeatMessage,
   SnapshotMessage,
   StateMessage,
 } from "@olb/contract/types/realtime";
-import { randomUUID } from "node:crypto";
 import { ReplaySubject, type Observable } from "rxjs";
 import type { GameState } from "@olb/contract/domain";
+import { APP_CONFIG, loadConfig, type AppConfig } from "../config/config.js";
 import { GAME_STREAM_BUS, type GameStreamBus, type GameStreamBusMessage } from "./game-stream.bus.js";
 
 /**
@@ -39,11 +39,15 @@ interface Stream {
  */
 @Injectable()
 export class GameStreamService implements OnModuleInit, OnModuleDestroy {
-  private readonly instanceId =
-    process.env.INSTANCE_ID ?? process.env.HOSTNAME ?? randomUUID();
+  private readonly instanceId: string;
   private readonly streams = new Map<string, Stream>();
 
-  constructor(@Inject(GAME_STREAM_BUS) private readonly bus: GameStreamBus) {}
+  constructor(
+    @Inject(GAME_STREAM_BUS) private readonly bus: GameStreamBus,
+    @Optional() @Inject(APP_CONFIG) config: AppConfig = loadConfig(),
+  ) {
+    this.instanceId = config.instanceId;
+  }
 
   async onModuleInit(): Promise<void> {
     await this.bus.start((message) => this.accept(message));

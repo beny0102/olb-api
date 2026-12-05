@@ -4,6 +4,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from "@nestjs/common";
 import { parseAnyEvent } from "@olb/contract";
 import {
@@ -21,6 +22,7 @@ import {
 import type { Event } from "@olb/contract/types";
 import { filter, interval, map, merge, of, type Observable } from "rxjs";
 import type { AuthContext } from "../auth/auth.service.js";
+import { APP_CONFIG, getConfig, loadConfig, type AppConfig } from "../config/config.js";
 import { PrivacyService } from "../privacy/privacy.service.js";
 import {
   boxScoreView,
@@ -41,11 +43,9 @@ import { GameAccessService } from "./game-access.service.js";
 
 const MAX_NAME = 120;
 const MAX_VENUE = 200;
-const DEFAULT_SSE_HEARTBEAT_MS = 15_000;
 
-function heartbeatIntervalMs(): number {
-  const parsed = Number(process.env.SSE_HEARTBEAT_MS ?? DEFAULT_SSE_HEARTBEAT_MS);
-  return Number.isInteger(parsed) && parsed >= 1_000 ? parsed : DEFAULT_SSE_HEARTBEAT_MS;
+function heartbeatIntervalMs(config?: AppConfig): number {
+  return config?.sseHeartbeatMs ?? getConfig().sseHeartbeatMs;
 }
 const ISO_TIMESTAMP =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
@@ -157,6 +157,7 @@ export class GamesService {
     @Inject(GameStreamService) private readonly stream: GameStreamService,
     @Inject(GameAccessService) private readonly access: GameAccessService,
     @Inject(PrivacyService) private readonly privacy: PrivacyService,
+    @Optional() @Inject(APP_CONFIG) private readonly config: AppConfig = loadConfig(),
   ) {}
 
   async listGames(): Promise<GameRecord[]> {
@@ -493,7 +494,7 @@ export class GamesService {
       filter((update) => update.state.lastSeq > snapshotState.lastSeq),
       map((update) => this.streamMessage("state", id, update.state)),
     );
-    const heartbeat = interval(heartbeatIntervalMs()).pipe(
+    const heartbeat = interval(heartbeatIntervalMs(this.config)).pipe(
       map((): GameStreamHeartbeat => ({
         type: "heartbeat",
         gameId: id,

@@ -16,6 +16,7 @@ let token: string;
 
 beforeAll(async () => {
   delete process.env.DATABASE_URL;
+  process.env.SSE_HEARTBEAT_MS = "1000";
 
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
   app = moduleRef.createNestApplication();
@@ -28,6 +29,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  delete process.env.SSE_HEARTBEAT_MS;
   await app.close();
 });
 
@@ -160,8 +162,6 @@ describe("GET /games/:id/stream", () => {
   });
 
   it("emits only frames that validate as contract realtime messages", async () => {
-    const previousHeartbeat = process.env.SSE_HEARTBEAT_MS;
-    process.env.SSE_HEARTBEAT_MS = "1000";
     let client: SseClient | null = null;
     try {
       const gameId = await startedGame();
@@ -193,8 +193,6 @@ describe("GET /games/:id/stream", () => {
       expect(heartbeat).toMatchObject({ gameId, seq: 0, lastSeq: 0 });
     } finally {
       client?.close();
-      if (previousHeartbeat === undefined) delete process.env.SSE_HEARTBEAT_MS;
-      else process.env.SSE_HEARTBEAT_MS = previousHeartbeat;
     }
   });
 

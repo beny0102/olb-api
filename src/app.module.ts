@@ -15,6 +15,7 @@ import { AUTH_STORE, type AuthStore } from "./auth/auth.store.js";
 import { MemoryAuthStore } from "./auth/memory-auth.store.js";
 import { PostgresAuthStore } from "./auth/postgres-auth.store.js";
 import { ScopesService } from "./auth/scopes.js";
+import { APP_CONFIG, loadConfig, type AppConfig } from "./config/config.js";
 import { HealthController } from "./health.controller.js";
 import { GameAccessService } from "./games/game-access.service.js";
 import { GamesController } from "./games/games.controller.js";
@@ -66,16 +67,18 @@ import { TransferService } from "./transfer/transfer.service.js";
     PrivacyController,
   ],
   providers: [
+    {
+      provide: APP_CONFIG,
+      useFactory: (): AppConfig => loadConfig(),
+    },
     GamesService,
     GameAccessService,
     PrivacyService,
     {
       provide: GAME_STREAM_BUS,
-      useFactory: () =>
-        createGameStreamBus(
-          process.env.REDIS_URL,
-          process.env.REQUIRE_REDIS === "1",
-        ),
+      inject: [APP_CONFIG],
+      useFactory: (config: AppConfig) =>
+        createGameStreamBus(config.redisUrl ?? undefined, config.requireRedis),
     },
     GameStreamService,
     SseConnectionsService,
@@ -85,10 +88,11 @@ import { TransferService } from "./transfer/transfer.service.js";
     AuthService,
     {
       provide: LOGIN_RATE_LIMITER,
-      useFactory: async () => {
+      inject: [APP_CONFIG],
+      useFactory: async (config: AppConfig) => {
         const limiter = createLoginRateLimiter(
-          process.env.REDIS_URL,
-          process.env.REQUIRE_REDIS === "1",
+          config.redisUrl ?? undefined,
+          config.requireRedis,
         );
         await limiter.start();
         return limiter;
@@ -110,8 +114,9 @@ import { TransferService } from "./transfer/transfer.service.js";
     },
     {
       provide: PG_POOL,
-      useFactory: async (): Promise<pg.Pool | null> => {
-        const url = process.env.DATABASE_URL;
+      inject: [APP_CONFIG],
+      useFactory: async (config: AppConfig): Promise<pg.Pool | null> => {
+        const url = config.databaseUrl;
         if (!url) return null;
 
         const pool = createPool(url);

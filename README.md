@@ -145,6 +145,50 @@ measured p95 44.6 ms across 10,500 frames, then 500 heartbeats in a 20-second
 idle soak with no stream errors. See
 [the SSE load report](https://github.com/beny0102/olb/blob/main/docs/sse-load-2026-11-23.md).
 
+## Configuration
+
+The API reads its environment once at boot through `src/config/config.ts`.
+That module validates every variable, collects all problems and exits with a
+per-variable list instead of starting half configured. A running process never
+re-reads configuration.
+
+| Variable | Default | Production |
+| --- | --- | --- |
+| `NODE_ENV` | `development` | Set to `production` |
+| `PORT` | `3000` | Optional; the image sets `3001` |
+| `DATABASE_URL` | memory store | **Required** |
+| `PGSSL` | `false` | Optional; `true` disables certificate verification |
+| `REDIS_URL` | memory bus | Optional |
+| `REQUIRE_REDIS` | `false` | Required when Redis is mandatory |
+| `CORS_ORIGIN` | localhost dev origins | **Required**, comma-separated, no `*` |
+| `TRUST_PROXY` | `false` | Only behind a proxy |
+| `SSE_MAX_CONNECTIONS` | `500` | Optional |
+| `SSE_MAX_PER_IP` | `20` | Optional |
+| `SSE_HEARTBEAT_MS` | `15000` | Optional, minimum `1000` |
+| `INSTANCE_ID` | `HOSTNAME` or a random id | Optional; set per replica |
+| `SETUP_TOKEN` / `SETUP_TOKEN_FILE` | unset | Optional, first-run setup only |
+| `ALLOW_KNOWN_DEMO_PASSWORDS` | `false` | Only as a temporary risk acknowledgement |
+| `METRICS_ENABLED` | `false` | Optional |
+| `METRICS_TOKEN` | unset | Optional bearer token for `/metrics` |
+| `LOG_LEVEL` | `error,warn,log` | Optional; any subset of `fatal,error,warn,log,debug,verbose` |
+
+Booleans accept `1/0` or `true/false`. `TRUST_PROXY` accepts `true` or `1` for
+exactly one proxy hop, `false` or `0` to ignore forwarding headers, and a
+positive integer up to 32 for that many trusted hops. Set the hop count to the
+number of proxies that append to `X-Forwarded-For` in front of this process:
+`1` for a single gateway or reverse proxy, `2` when a CDN fronts that gateway.
+Leaving it unset while behind a proxy makes every request appear to come from
+the proxy, collapsing the login and SSE per-IP budgets onto one address.
+
+Request bodies are validated in explicit helpers (`parseForce`, UUIDv7 checks,
+event parsing through `@olb/contract`, and the per-field parsers in each
+service), not through a global DTO `ValidationPipe`. The API accepts an open
+event contract and has several routes whose payload is deliberately
+pass-through, so a global DTO layer would either reject valid unknown fields or
+duplicate the contract's own validation. New routes follow the same pattern:
+validate at the boundary, return a 400 with a field-specific message, and keep
+the contract parser authoritative.
+
 Back up Postgres only; Redis holds no durable game data. In the scaled project
 the database container is `olb-scaled-db-1`:
 
