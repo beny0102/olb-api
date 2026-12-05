@@ -36,6 +36,8 @@ import { PostgresLeagueStore } from "./store/postgres-league.store.js";
 import { PostgresEventStore } from "./store/postgres.store.js";
 import { EVENT_STORE, type EventStore } from "./store/store.js";
 import { MembershipScopeService } from "./memberships/membership-scope.service.js";
+import { PrivacyController } from "./privacy/privacy.controller.js";
+import { PrivacyService } from "./privacy/privacy.service.js";
 import { SetupController } from "./setup/setup.controller.js";
 import { SetupService } from "./setup/setup.service.js";
 import {
@@ -60,10 +62,12 @@ import { TransferService } from "./transfer/transfer.service.js";
     SetupController,
     UsersController,
     TransferController,
+    PrivacyController,
   ],
   providers: [
     GamesService,
     GameAccessService,
+    PrivacyService,
     {
       provide: GAME_STREAM_BUS,
       useFactory: () =>

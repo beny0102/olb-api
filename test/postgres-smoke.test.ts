@@ -7,8 +7,10 @@ import { AppModule } from "../src/app.module.js";
 import { seedAuth } from "../src/auth/auth-seed.js";
 import { AUTH_STORE, type AuthStore } from "../src/auth/auth.store.js";
 import { GameNotFoundFilter } from "../src/filters/game-not-found.filter.js";
+import { REDACTED_TEXT } from "../src/privacy/free-text.js";
 import {
   SEED_COMPETITION_IDS,
+  SEED_ORGANIZATION_ID,
   SEED_SEASON_ID,
   SEED_TEAM_SEASON_IDS,
   seedLeague,
@@ -192,6 +194,55 @@ describe.skipIf(!enabled)("Postgres smoke", () => {
       .expect(201);
     await post(`/games/${legacy.body.id}/start`).send({}).expect(201);
     await post(`/games/${legacy.body.id}/events`).send(pitch).expect(201);
+  });
+
+  it("persists legacy ownership and redactions on Postgres", async () => {
+    const legacy = await post("/games")
+      .send({ homeTeam: "Marlins", awayTeam: "Tiburones" })
+      .expect(201);
+    const gameId = legacy.body.id as string;
+    await post(`/games/${gameId}/start`).send({}).expect(201);
+    const note = await post(`/games/${gameId}/events`)
+      .send({
+        type: "note",
+        source: "human",
+        actor: { kind: "user", id: "usr_01HX" },
+        payload: { text: "Ana Pérez", tags: ["family"] },
+      })
+      .expect(201);
+
+    const ownership = await pool.query<{ organization_id: string }>(
+      `SELECT organization_id FROM games WHERE id = $1`,
+      [gameId],
+    );
+    expect(ownership.rows[0]?.organization_id).toBe(SEED_ORGANIZATION_ID);
+
+    const anonymous = await request(app.getHttpServer())
+      .get(`/games/${gameId}/events`)
+      .expect(200);
+    expect(anonymous.body.find((event: { type: string }) => event.type === "note")).toMatchObject({
+      payload: { text: REDACTED_TEXT, tags: [] },
+    });
+
+    await post(`/admin/games/${gameId}/events/${note.body.id}/redactions`)
+      .send({ fields: ["note.text"], reason: "guardian request" })
+      .expect(201);
+
+    const persisted = await pool.query<{ field_path: string; reason: string }>(
+      `SELECT field_path, reason FROM event_redactions WHERE event_id = $1`,
+      [note.body.id],
+    );
+    expect(persisted.rows).toEqual([
+      { field_path: "note.text", reason: "guardian request" },
+    ]);
+
+    const member = await request(app.getHttpServer())
+      .get(`/games/${gameId}/events`)
+      .set("authorization", `Bearer ${token}`)
+      .expect(200);
+    expect(member.body.find((event: { type: string }) => event.type === "note")).toMatchObject({
+      payload: { text: REDACTED_TEXT, tags: ["family"] },
+    });
   });
 
   it("supports catalog CRUD and roster import on Postgres", async () => {
