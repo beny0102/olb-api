@@ -54,7 +54,7 @@ describe("proposals", () => {
 
     expect(created.body).toMatchObject({
       gameId,
-      author: "Verificador",
+      author: "Administración Liga Metropolitana",
       status: "open",
       payload: { kind: "pitch", call: "S" },
     });
@@ -68,26 +68,24 @@ describe("proposals", () => {
       .expect(200);
 
     expect(list.body).toHaveLength(1);
-    expect(list.body[0]).toEqual(created.body);
+    expect(list.body[0]).toMatchObject({ id: created.body.id, status: "open" });
+    expect(list.body[0]).not.toHaveProperty("author");
   });
 
-  it("honours a custom author and rejects an invalid one", async () => {
+  it("ignores a body author and public listings hide the authenticated author", async () => {
     const gameId = await createGame();
 
     const created = await post(`/games/${gameId}/proposals`)
       .send({ author: "  Spotter  ", payload: outcome("1B") })
       .expect(201);
 
-    expect(created.body.author).toBe("Spotter");
+    expect(created.body.author).toBe("Administración Liga Metropolitana");
     expect(created.body.payload).toEqual({ kind: "outcome", code: "1B" });
 
-    await post(`/games/${gameId}/proposals`)
-      .send({ author: "", payload: pitch() })
-      .expect(400);
-
-    await post(`/games/${gameId}/proposals`)
-      .send({ author: "x".repeat(61), payload: pitch() })
-      .expect(400);
+    const list = await request(app.getHttpServer())
+      .get(`/games/${gameId}/proposals`)
+      .expect(200);
+    expect(list.body[0]).not.toHaveProperty("author");
   });
 
   it("lists open by default and filters accepted and rejected", async () => {

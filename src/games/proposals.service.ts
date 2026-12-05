@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, NotFoundException } from "@nestjs/common";
+import type { AuthContext } from "../auth/auth.service.js";
 import { GameNotFoundError } from "../store/errors.js";
 import {
   EVENT_STORE,
@@ -9,7 +10,6 @@ import {
 } from "../store/store.js";
 
 const MAX_AUTHOR = 60;
-const DEFAULT_AUTHOR = "Verificador";
 const PITCH_CALLS = ["B", "C", "S", "F", "T"] as const;
 const OUTCOME_CODES = ["out", "1B", "2B", "3B", "HR", "E", "FC"] as const;
 const STATUSES: ProposalStatus[] = ["open", "accepted", "rejected"];
@@ -22,16 +22,10 @@ function assertObject(body: unknown): Record<string, unknown> {
   return body as Record<string, unknown>;
 }
 
-function proposalAuthor(value: unknown): string {
-  if (value === undefined || value === null) return DEFAULT_AUTHOR;
-  if (typeof value !== "string") {
-    throw new BadRequestException(`author must be a string of 1 to ${MAX_AUTHOR} characters`);
-  }
-  const author = value.trim();
-  if (author.length === 0 || author.length > MAX_AUTHOR) {
-    throw new BadRequestException(`author must be a string of 1 to ${MAX_AUTHOR} characters`);
-  }
-  return author;
+function proposalAuthor(auth: AuthContext): string {
+  const name = auth.user.name.trim();
+  if (name.length === 0) return auth.user.email.slice(0, MAX_AUTHOR);
+  return name.slice(0, MAX_AUTHOR);
 }
 
 /**
@@ -86,23 +80,36 @@ function resolveStatus(value: unknown): "accepted" | "rejected" {
 export class ProposalsService {
   constructor(@Inject(EVENT_STORE) private readonly store: EventStore) {}
 
-  async createProposal(gameId: string, body: unknown): Promise<ProposalRecord> {
+  async createProposal(
+    auth: AuthContext,
+    gameId: string,
+    body: unknown,
+  ): Promise<ProposalRecord> {
     const input = assertObject(body);
     if (!(await this.store.getGame(gameId))) throw new GameNotFoundError(gameId);
 
     return this.store.createProposal({
       gameId,
-      author: proposalAuthor(input.author),
+      author: proposalAuthor(auth),
       payload: proposalPayload(input.payload),
     });
   }
 
-  async listProposals(gameId: string, status?: string): Promise<ProposalRecord[]> {
+  async listProposals(
+    gameId: string,
+    status?: string,
+  ): Promise<Array<Omit<ProposalRecord, "author">>> {
     if (!(await this.store.getGame(gameId))) throw new GameNotFoundError(gameId);
 
     // `open` is the inbox default; `all` lifts the filter.
     const filter = status === undefined ? "open" : listStatus(status);
-    return this.store.listProposals(gameId, filter);
+    const proposals = await this.store.listProposals(gameId, filter);
+    // The author identity stays in the inbox for members who resolve it; the
+    // public listing is not the place to publish who proposed what.
+    return proposals.map(({ author, ...proposal }) => {
+      void author;
+      return proposal;
+    });
   }
 
   async resolveProposal(gameId: string, id: string, body: unknown): Promise<ProposalRecord> {
