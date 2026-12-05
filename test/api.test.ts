@@ -493,7 +493,7 @@ describe("olb-api", () => {
     expect(state.body.lastSeq).toBe(original.body.seq + 1);
   });
 
-  it("voids by targetId and rejects a stale targetSeq from another device", async () => {
+  it("rewrites a stale targetSeq from the authoritative targetId", async () => {
     const gameId = await createGame();
 
     // Server seq 1; a device that did not see game.start calls it local 0.
@@ -502,7 +502,47 @@ describe("olb-api", () => {
       .expect(201);
     expect(original.body.seq).toBe(1);
 
+    const stored = await post(`/games/${gameId}/events`)
+      .send({
+        type: "amendment",
+        source: "human",
+        actor: { kind: "user", id: "usr_01HX" },
+        payload: {
+          targetId: original.body.id,
+          targetSeq: 0,
+          reason: "other",
+          replacement: null,
+        },
+      })
+      .expect(201);
+
+    expect(stored.body.payload).toMatchObject({
+      targetId: original.body.id,
+      targetSeq: original.body.seq,
+    });
+
+    const events = await request(app.getHttpServer())
+      .get(`/games/${gameId}/events`)
+      .expect(200);
+    expect(
+      events.body.find((event: { type: string }) => event.type === "amendment").payload,
+    ).toMatchObject({ targetId: original.body.id, targetSeq: 1 });
+
+    const state = await request(app.getHttpServer())
+      .get(`/games/${gameId}/state`)
+      .expect(200);
+    expect(state.body.count).toEqual({ balls: 0, strikes: 0 });
+    expect(state.body.lastSeq).toBe(2);
+  });
+
+  it("keeps a normalised amendment idempotent on retry", async () => {
+    const gameId = await createGame();
+    const original = await post(`/games/${gameId}/events`)
+      .send({ ...pitch("B"), id: "0192f3b1-0000-7000-8000-00000000000a" })
+      .expect(201);
+
     const amendment = {
+      id: "0192f3b1-0000-7000-8000-00000000000b",
       type: "amendment",
       source: "human",
       actor: { kind: "user", id: "usr_01HX" },
@@ -513,20 +553,22 @@ describe("olb-api", () => {
         replacement: null,
       },
     };
-    const rejected = await post(`/games/${gameId}/events`).send(amendment).expect(400);
-    expect(rejected.body.message).toBe("amendment targetSeq does not match targetId");
+    const first = await post(`/games/${gameId}/events`).send(amendment).expect(201);
+    expect(first.body.payload.targetSeq).toBe(1);
 
-    await post(`/games/${gameId}/events`)
-      .send({
-        ...amendment,
-        payload: { ...amendment.payload, targetSeq: original.body.seq },
-      })
-      .expect(201);
+    const retry = await post(`/games/${gameId}/events`).send(amendment).expect(201);
+    expect(retry.body).toEqual(first.body);
 
+    const events = await request(app.getHttpServer())
+      .get(`/games/${gameId}/events`)
+      .expect(200);
+    expect(events.body).toHaveLength(3);
+    expect(
+      events.body.filter((event: { type: string }) => event.type === "amendment"),
+    ).toHaveLength(1);
     const state = await request(app.getHttpServer())
       .get(`/games/${gameId}/state`)
       .expect(200);
-    expect(state.body.count).toEqual({ balls: 0, strikes: 0 });
     expect(state.body.lastSeq).toBe(2);
   });
 

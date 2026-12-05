@@ -341,17 +341,21 @@ export class GamesService {
     try {
       // Cross-event references are checked before the append so an amendment
       // or a revision can never point at a missing, foreign, later or
-      // amendment event. The store still assigns `seq` atomically.
+      // amendment event. The store still assigns `seq` atomically. An
+      // amendment whose target is resolved by id is normalised here: the
+      // server rewrites its compatibility `targetSeq` to the target's real
+      // sequence before the event is stored.
+      let eventInput = input;
       if (input.type === "amendment" || typeof input.revisionOf === "string") {
         const events = await this.store.listEvents(id, 0);
-        await this.assertCorrectionTargets(id, events, input);
+        eventInput = await this.normalizeCorrectionTargets(id, events, input);
       }
 
       // A `game.end` appended through the generic endpoint is held to the same
       // rules as `/finish`: the reason must be able to end the game now and the
       // stated score must agree with the fold.
-      if (input.type === "game.end") {
-        const payload = input.payload;
+      if (eventInput.type === "game.end") {
+        const payload = eventInput.payload;
         if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
           throw new BadRequestException("invalid event: payload must be a JSON object");
         }
@@ -360,7 +364,9 @@ export class GamesService {
         this.checkFinish(foldEvents(events), endReason(end.reason), end.finalScore, false);
       }
 
-      const event = await this.store.append(id, (seq) => this.buildEvent(id, seq, input));
+      const event = await this.store.append(id, (seq) =>
+        this.buildEvent(id, seq, eventInput),
+      );
       await this.publishState(id);
       return event;
     } catch (error) {
@@ -374,11 +380,13 @@ export class GamesService {
   }
 
   /**
-   * Enforces the contract's cross-event rules for corrections.
+   * Enforces the contract's cross-event rules for corrections and normalises an
+   * id-addressed amendment.
    *
-   * - `amendment.payload.targetId`, when present, is authoritative; a
-   *   `targetSeq` that disagrees with the target's server sequence answers
-   *   `400` (a stale multi-device cursor must be resolved first).
+   * - `amendment.payload.targetId`, when present, is authoritative. The server
+   *   rewrites `payload.targetSeq` to the target's actual server sequence, so
+   *   a device that counted a different local sequence can still undo, and
+   *   legacy consumers that only read `targetSeq` stay correct.
    * - Without `targetId`, `targetSeq` names the target.
    * - A target must exist in this game and precede the correction. An event
    *   that exists in another game answers `409`, like reusing its id.
@@ -386,11 +394,11 @@ export class GamesService {
    * - `revisionOf` must name an earlier event in the same game; because the
    *   referenced event already exists, a cycle is impossible.
    */
-  private async assertCorrectionTargets(
+  private async normalizeCorrectionTargets(
     gameId: string,
     events: readonly StoredEvent[],
     input: Record<string, unknown>,
-  ): Promise<void> {
+  ): Promise<Record<string, unknown>> {
     if (typeof input.revisionOf === "string") {
       await this.requireEarlierEvent(
         gameId,
@@ -401,9 +409,11 @@ export class GamesService {
       );
     }
 
-    if (input.type !== "amendment") return;
+    if (input.type !== "amendment") return input;
     const payload = input.payload;
-    if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return;
+    if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+      return input;
+    }
     const amendment = payload as Record<string, unknown>;
     const targetSeq = amendment.targetSeq;
     const targetId = amendment.targetId;
@@ -419,10 +429,10 @@ export class GamesService {
       if (target.type === "amendment") {
         throw new BadRequestException("an amendment cannot target another amendment");
       }
-      if (target.seq !== targetSeq) {
-        throw new BadRequestException("amendment targetSeq does not match targetId");
-      }
-      return;
+      return {
+        ...input,
+        payload: { ...amendment, targetSeq: target.seq },
+      };
     }
 
     const target =
@@ -437,6 +447,7 @@ export class GamesService {
     if (target !== null && target.type === "amendment") {
       throw new BadRequestException("an amendment cannot target another amendment");
     }
+    return input;
   }
 
   /**

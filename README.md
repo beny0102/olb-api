@@ -850,16 +850,19 @@ amendment itself is a no-op in the fold:
 }
 ```
 
-`targetId` is authoritative and `targetSeq` is a compatibility cursor. The API
-enforces the contract's cross-event rules on append: the target must exist in
-this game, precede the correction, and not be an amendment, and `revisionOf`
-must name an earlier event in the same game. When both `targetId` and
-`targetSeq` are present they must agree; a device that counted a different
-local sequence must resolve the server sequence first, or the request answers
-`400`. A target that exists in another game answers `409`; a missing or
-inconsistent target answers `400`. The fold voids by `targetId` when present
-and falls back to `targetSeq` only when the id is absent, so a stale cursor
-cannot remove the wrong event.
+`targetId` is authoritative and `targetSeq` is a compatibility cursor. When
+`targetId` is present, the API rewrites `payload.targetSeq` to the target's
+actual server sequence before storing the amendment, so an offline device that
+only knows its local cursor can still undo, and legacy consumers that read only
+`targetSeq` receive the right number. Only when `targetId` is absent does
+`targetSeq` identify the target. The API still enforces the contract's
+cross-event rules on append: the target must exist in this game, precede the
+correction, and not be an amendment, and `revisionOf` must name an earlier
+event in the same game. A target that exists in another game answers `409`; a
+missing target answers `400`. The fold voids by `targetId` when present and
+falls back to `targetSeq` only when the id is absent. A retry with the same
+event `id` returns the stored, normalised amendment rather than appending a
+second one.
 
 Skipped events still count as consumed: `lastSeq` reflects the highest
 sequence number in the log, so a client resuming from `fromSeq` never replays
