@@ -125,7 +125,9 @@ data already in Postgres is unaffected. The API health endpoint reports
 
 Each API process caps concurrent SSE streams at `SSE_MAX_CONNECTIONS` (default
 500) and each client address at `SSE_MAX_PER_IP` (default 20); a heartbeat frame
-goes out every `SSE_HEARTBEAT_MS` (default 15000). A connection over the global
+goes out every `SSE_HEARTBEAT_MS` (default 15000) and carries the game's current
+`seq` and `lastSeq`. Cursor `0` is valid: it is both an empty log before the
+first event and the cursor after the first event. A connection over the global
 cap gets `503`; an address over its own cap gets `429` with `Retry-After: 5`.
 The per-address bucket normalises an IPv6 client to its `/64` prefix and folds
 an IPv4-mapped IPv6 address (`::ffff:192.0.2.10`) back to IPv4, so one host
@@ -218,6 +220,42 @@ Redis is configured, both the publisher and the subscriber. `GET /health`
 keeps its existing payload but uses the same readiness status code, so the
 Docker and compose healthchecks (`wget /health`) fail a replica that cannot
 read its own log or reach Redis.
+
+## Audit log
+
+`006_audit_log` stores one row per sensitive operation: `consent.grant`,
+`consent.revoke`, `event.redact`, `export.identified`, `guardian.erase`,
+`player.delete`, `player.force_delete` and `user.unlock`. Rows carry the actor,
+the owning organization, the action, a target and a small JSON metadata object;
+names, emails, guardian details, free text and reasons are never copied into
+metadata. Deleting a player does not delete the audit history.
+
+`AuditLog.record(input)` is the only write API. Nest services inject it and call
+it after the operation succeeds:
+
+```ts
+constructor(private readonly audit: AuditLog) {}
+
+await this.audit.record({
+  actorUserId: auth.user.id,
+  organizationId,
+  action: "user.unlock",
+  targetType: "user",
+  targetId: userId,
+  metadata: { reason: "operator_request" }, // scalar fields only
+});
+```
+
+`GET /admin/audit-log?limit=50&offset=0` returns the newest entries for the
+organizations where the caller is an `org_admin`, not every organization.
+`limit` is 1 to 200 and `offset` is non-negative. The read is intentionally
+separate from the write path: an audit failure fails the operation rather than
+silently dropping the record.
+
+Audit rows are not pruned automatically and are not part of player erasure.
+Include the table in backups. If a legal retention window requires deletion,
+archive the rows first and treat removing them as an explicit operator action,
+because the table is evidence of past access and consent changes.
 
 Request bodies are validated in explicit helpers (`parseForce`, UUIDv7 checks,
 event parsing through `@olb/contract`, and the per-field parsers in each
@@ -402,7 +440,11 @@ in `/score` on the web origin and move through its Export/Import controls.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/health` | Liveness, contract version, active storage |
+| GET | `/health` | Readiness status, contract version, active storage (compose healthcheck) |
+| GET | `/health/live` | Process liveness, always `200` when the API answers |
+| GET | `/health/ready` | Database, migrations and configured realtime dependencies |
+| GET | `/metrics` | Prometheus text when `METRICS_ENABLED=1`; optional token |
+| GET | `/admin/audit-log?limit=&offset=` | Newest audit rows for the caller's organizations |
 | POST | `/games` | Schedule a game (`scheduled`, no event appended) |
 | GET | `/games` | List recent games |
 | POST | `/games/:id/start` | Append `game.start` and make the game live |

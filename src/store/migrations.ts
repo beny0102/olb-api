@@ -224,6 +224,27 @@ CREATE TABLE IF NOT EXISTS event_redactions (
 CREATE INDEX IF NOT EXISTS event_redactions_game ON event_redactions (game_id);
 `,
   },
+  {
+    version: "006_audit_log",
+    sql: `
+CREATE TABLE IF NOT EXISTS audit_log (
+  id uuid PRIMARY KEY,
+  occurred_at timestamptz NOT NULL,
+  actor_user_id uuid REFERENCES users(id) ON DELETE SET NULL,
+  organization_id uuid REFERENCES organizations(id) ON DELETE SET NULL,
+  action text NOT NULL,
+  target_type text NOT NULL,
+  target_id text,
+  metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
+  CONSTRAINT audit_log_metadata_object CHECK (jsonb_typeof(metadata) = 'object')
+);
+
+CREATE INDEX IF NOT EXISTS audit_log_organization_time
+  ON audit_log (organization_id, occurred_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS audit_log_time ON audit_log (occurred_at);
+`,
+  },
 ];
 
 /**

@@ -7,6 +7,7 @@ import {
   InternalServerErrorException,
   NotFoundException,
 } from "@nestjs/common";
+import { AuditLog } from "../audit/audit-log.service.js";
 import { hasOrgAdmin } from "../auth/scopes.js";
 import type { AuthContext } from "../auth/auth.service.js";
 import { isUuidV7 } from "../admin/catalog.dto.js";
@@ -55,6 +56,7 @@ export class TransferService {
   constructor(
     @Inject(LEAGUE_STORE) private readonly league: LeagueStore,
     @Inject(EVENT_STORE) private readonly events: EventStore,
+    private readonly audit: AuditLog,
   ) {}
 
   async exportLeague(
@@ -165,7 +167,7 @@ export class TransferService {
       return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
     });
 
-    return {
+    const result: LeagueExportResult = {
       fileName: `${organization.slug}-league.json`,
       bundle: {
         format: LEAGUE_BUNDLE_FORMAT,
@@ -179,6 +181,21 @@ export class TransferService {
         consents: [...consents.values()],
       },
     };
+    if (identified) {
+      await this.audit.record({
+        actorUserId: auth.user.id,
+        organizationId: organization.id,
+        action: "export.identified",
+        targetType: "organization",
+        targetId: organization.id,
+        metadata: {
+          seasonCount: seasons.length,
+          gameCount: games.length,
+          format: LEAGUE_BUNDLE_FORMAT,
+        },
+      });
+    }
+    return result;
   }
 
   async importLeague(

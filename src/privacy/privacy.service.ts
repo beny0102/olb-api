@@ -7,6 +7,7 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import type { StoredEvent } from "@olb/contract/domain";
+import { AuditLog } from "../audit/audit-log.service.js";
 import type { AuthContext } from "../auth/auth.service.js";
 import { hasOrgAdmin } from "../auth/scopes.js";
 import { isUuidV7 } from "../domain/uuid7.js";
@@ -46,6 +47,7 @@ export class PrivacyService {
   constructor(
     @Inject(EVENT_STORE) private readonly events: EventStore,
     private readonly access: GameAccessService,
+    private readonly audit: AuditLog,
   ) {}
 
   async projectEventsForAudience(
@@ -80,7 +82,7 @@ export class PrivacyService {
     eventId: string,
     body: unknown,
   ): Promise<EventRedactionRecord[]> {
-    await this.assertCanManageGame(auth, gameId);
+    const organizationId = await this.assertCanManageGame(auth, gameId);
     if (!isUuidV7(eventId)) {
       throw new NotFoundException("event not found in this game");
     }
@@ -113,7 +115,7 @@ export class PrivacyService {
 
     const createdAt = new Date().toISOString();
     try {
-      return await this.events.createRedactions(
+      const redactions = await this.events.createRedactions(
         fields.map((fieldPath) => ({
           eventId,
           gameId,
@@ -123,6 +125,15 @@ export class PrivacyService {
           createdAt,
         })),
       );
+      await this.audit.record({
+        actorUserId: auth.user.id,
+        organizationId,
+        action: "event.redact",
+        targetType: "event",
+        targetId: eventId,
+        metadata: { gameId, fields: fields.join(",") },
+      });
+      return redactions;
     } catch (error) {
       if (isUniqueViolation(error)) {
         throw new ConflictException("one of the fields is already redacted");
@@ -196,7 +207,7 @@ export class PrivacyService {
     return hits;
   }
 
-  private async assertCanManageGame(auth: AuthContext, gameId: string): Promise<void> {
+  private async assertCanManageGame(auth: AuthContext, gameId: string): Promise<string> {
     if (!isUuidV7(gameId)) throw new NotFoundException("game not found");
     const organizationId = await this.access.getGameOrganization(gameId);
     if (organizationId === null) {
@@ -205,6 +216,7 @@ export class PrivacyService {
     if (!hasOrgAdmin(auth, organizationId)) {
       throw new ForbiddenException("organization admin role required");
     }
+    return organizationId;
   }
 }
 

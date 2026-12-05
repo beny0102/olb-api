@@ -2,6 +2,9 @@ import { APP_INTERCEPTOR } from "@nestjs/core";
 import { Module } from "@nestjs/common";
 import type pg from "pg";
 import { AdminController } from "./admin/admin.controller.js";
+import { AuditController } from "./audit/audit.controller.js";
+import { AuditLog } from "./audit/audit-log.service.js";
+import { AUDIT_STORE, MemoryAuditStore, PostgresAuditStore, type AuditLogStore } from "./audit/audit.store.js";
 import { AdminService } from "./admin/admin.service.js";
 import { CatalogAccessService } from "./admin/catalog-access.service.js";
 import { AuthController } from "./auth/auth.controller.js";
@@ -66,6 +69,7 @@ import { RequestLoggingInterceptor } from "./observability/request-logging.inter
     LeagueController,
     AuthController,
     AdminController,
+    AuditController,
     SetupController,
     UsersController,
     TransferController,
@@ -116,6 +120,7 @@ import { RequestLoggingInterceptor } from "./observability/request-logging.inter
     ScopesService,
     CatalogAccessService,
     AdminService,
+    AuditLog,
     MembershipScopeService,
     SetupService,
     UsersService,
@@ -153,6 +158,12 @@ import { RequestLoggingInterceptor } from "./observability/request-logging.inter
       inject: [PG_POOL],
       useFactory: (pool: pg.Pool | null): AuthStore =>
         pool ? new PostgresAuthStore(pool) : new MemoryAuthStore(),
+    },
+    {
+      provide: AUDIT_STORE,
+      inject: [PG_POOL],
+      useFactory: (pool: pg.Pool | null): AuditLogStore =>
+        pool ? new PostgresAuditStore(pool) : new MemoryAuditStore(),
     },
   ],
 })
