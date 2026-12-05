@@ -314,10 +314,18 @@ CREATE TRIGGER team_seasons_memberships_cleanup
 -- Existing deployments may carry a games.seq that drifted before the guard;
 -- reconcile it with the log before the trigger starts rejecting writes.
 UPDATE games g
-SET seq = COALESCE((SELECT max(e.seq) FROM events e WHERE e.game_id = g.id), -1)
-WHERE g.seq IS DISTINCT FROM COALESCE(
-  (SELECT max(e.seq) FROM events e WHERE e.game_id = g.id), -1
-);
+SET seq = m.max
+FROM (
+  SELECT game_id, max(seq) AS max
+    FROM events
+   GROUP BY game_id
+) m
+WHERE g.id = m.game_id AND g.seq IS DISTINCT FROM m.max;
+
+UPDATE games g
+SET seq = -1
+WHERE g.seq IS DISTINCT FROM -1
+  AND NOT EXISTS (SELECT 1 FROM events e WHERE e.game_id = g.id);
 
 -- games.seq is the next-sequence cache. Derive it from the log on insert so a
 -- direct writer cannot leave it behind, and reject moves that would lower it.
@@ -364,8 +372,11 @@ CREATE TRIGGER games_seq_monotonic
 CREATE TABLE IF NOT EXISTS audit_log (
   id uuid PRIMARY KEY,
   occurred_at timestamptz NOT NULL,
-  actor_user_id uuid REFERENCES users(id) ON DELETE SET NULL,
-  organization_id uuid REFERENCES organizations(id) ON DELETE SET NULL,
+  -- These are plain references, not foreign keys. Audit rows must outlive the
+  -- user or organization they name; an ON DELETE SET NULL foreign key would
+  -- rewrite an append-only row, which the trigger below rejects.
+  actor_user_id uuid,
+  organization_id uuid,
   action text NOT NULL,
   target_type text NOT NULL,
   target_id text,
