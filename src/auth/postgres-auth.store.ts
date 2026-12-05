@@ -1,4 +1,4 @@
-import type pg from "pg";
+import type { Queryable } from "../store/queryable.js";
 import {
   DuplicateAuthRecordError,
   type AuthStore,
@@ -91,10 +91,10 @@ const MEMBERSHIP_COLUMNS = "id, user_id, scope_type, scope_id, role, created_at"
 export class PostgresAuthStore implements AuthStore {
   readonly kind = "postgres" as const;
 
-  constructor(private readonly pool: pg.Pool) {}
+  constructor(private readonly db: Queryable) {}
 
   async upsertUser(input: UserRecord): Promise<UserRecord> {
-    const { rows } = await this.pool.query<UserRow>(
+    const { rows } = await this.db.query<UserRow>(
       `INSERT INTO users (id, email, name, password_hash, status, created_at)
        VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (email) DO UPDATE SET
@@ -109,7 +109,7 @@ export class PostgresAuthStore implements AuthStore {
 
   async createUser(input: UserRecord): Promise<UserRecord> {
     try {
-      const { rows } = await this.pool.query<UserRow>(
+      const { rows } = await this.db.query<UserRow>(
         `INSERT INTO users (id, email, name, password_hash, status, created_at)
          VALUES ($1, $2, $3, $4, $5, $6)
          RETURNING ${USER_COLUMNS}`,
@@ -124,7 +124,7 @@ export class PostgresAuthStore implements AuthStore {
 
   async updateUser(input: UserRecord): Promise<UserRecord | null> {
     try {
-      const { rows } = await this.pool.query<UserRow>(
+      const { rows } = await this.db.query<UserRow>(
         `UPDATE users
             SET email = $2, name = $3, password_hash = $4, status = $5
           WHERE id = $1
@@ -139,12 +139,12 @@ export class PostgresAuthStore implements AuthStore {
   }
 
   async deleteUser(id: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query(`DELETE FROM users WHERE id = $1`, [id]);
+    const { rowCount } = await this.db.query(`DELETE FROM users WHERE id = $1`, [id]);
     return (rowCount ?? 0) > 0;
   }
 
   async getUserByEmail(email: string): Promise<UserRecord | null> {
-    const { rows } = await this.pool.query<UserRow>(
+    const { rows } = await this.db.query<UserRow>(
       `SELECT ${USER_COLUMNS} FROM users WHERE lower(email) = lower($1)`,
       [email],
     );
@@ -152,7 +152,7 @@ export class PostgresAuthStore implements AuthStore {
   }
 
   async getUserById(id: string): Promise<UserRecord | null> {
-    const { rows } = await this.pool.query<UserRow>(
+    const { rows } = await this.db.query<UserRow>(
       `SELECT ${USER_COLUMNS} FROM users WHERE id = $1`,
       [id],
     );
@@ -160,7 +160,7 @@ export class PostgresAuthStore implements AuthStore {
   }
 
   async countUsers(): Promise<number> {
-    const { rows } = await this.pool.query<{ count: number }>(
+    const { rows } = await this.db.query<{ count: number }>(
       `SELECT count(*)::int AS count FROM users`,
     );
     return rows[0]?.count ?? 0;
@@ -170,7 +170,7 @@ export class PostgresAuthStore implements AuthStore {
     organizationId: string,
     scopeIds: readonly string[],
   ): Promise<PublicUser[]> {
-    const { rows } = await this.pool.query<UserRow>(
+    const { rows } = await this.db.query<UserRow>(
       `SELECT DISTINCT ${USER_COLUMNS.split(", ")
         .map((column) => `u.${column}`)
         .join(", ")}
@@ -188,7 +188,7 @@ export class PostgresAuthStore implements AuthStore {
     // A login is a natural, bounded moment to drop dead sessions; the table
     // has no other writer that would notice them.
     await this.purgeExpiredSessions();
-    const { rows } = await this.pool.query<SessionRow>(
+    const { rows } = await this.db.query<SessionRow>(
       `INSERT INTO sessions (id, user_id, token_hash, created_at, expires_at, revoked_at)
        VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING id, user_id, token_hash, created_at, expires_at, revoked_at`,
@@ -205,7 +205,7 @@ export class PostgresAuthStore implements AuthStore {
   }
 
   async getSessionByTokenHash(tokenHash: string): Promise<SessionRecord | null> {
-    const { rows } = await this.pool.query<SessionRow>(
+    const { rows } = await this.db.query<SessionRow>(
       `SELECT id, user_id, token_hash, created_at, expires_at, revoked_at
          FROM sessions WHERE token_hash = $1`,
       [tokenHash],
@@ -214,7 +214,7 @@ export class PostgresAuthStore implements AuthStore {
   }
 
   async revokeSession(tokenHash: string): Promise<void> {
-    await this.pool.query(
+    await this.db.query(
       `UPDATE sessions SET revoked_at = now()
         WHERE token_hash = $1 AND revoked_at IS NULL`,
       [tokenHash],
@@ -222,7 +222,7 @@ export class PostgresAuthStore implements AuthStore {
   }
 
   async revokeSessionsByUser(userId: string): Promise<number> {
-    const { rowCount } = await this.pool.query(
+    const { rowCount } = await this.db.query(
       `UPDATE sessions SET revoked_at = now()
         WHERE user_id = $1 AND revoked_at IS NULL`,
       [userId],
@@ -231,7 +231,7 @@ export class PostgresAuthStore implements AuthStore {
   }
 
   async purgeExpiredSessions(now: Date = new Date()): Promise<number> {
-    const { rowCount } = await this.pool.query(
+    const { rowCount } = await this.db.query(
       `DELETE FROM sessions WHERE expires_at <= $1`,
       [now],
     );
@@ -239,7 +239,7 @@ export class PostgresAuthStore implements AuthStore {
   }
 
   async upsertMembership(input: MembershipRecord): Promise<MembershipRecord> {
-    const { rows } = await this.pool.query<MembershipRow>(
+    const { rows } = await this.db.query<MembershipRow>(
       `INSERT INTO memberships (id, user_id, scope_type, scope_id, role, created_at)
        VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (user_id, scope_type, scope_id, role) DO UPDATE SET
@@ -251,7 +251,7 @@ export class PostgresAuthStore implements AuthStore {
   }
 
   async getMembershipById(id: string): Promise<MembershipRecord | null> {
-    const { rows } = await this.pool.query<MembershipRow>(
+    const { rows } = await this.db.query<MembershipRow>(
       `SELECT ${MEMBERSHIP_COLUMNS} FROM memberships WHERE id = $1`,
       [id],
     );
@@ -259,7 +259,7 @@ export class PostgresAuthStore implements AuthStore {
   }
 
   async listMemberships(userId: string): Promise<MembershipRecord[]> {
-    const { rows } = await this.pool.query<MembershipRow>(
+    const { rows } = await this.db.query<MembershipRow>(
       `SELECT ${MEMBERSHIP_COLUMNS}
          FROM memberships WHERE user_id = $1
         ORDER BY scope_type ASC, scope_id ASC, role ASC, id ASC`,
@@ -272,7 +272,7 @@ export class PostgresAuthStore implements AuthStore {
     organizationId: string,
     scopeIds: readonly string[],
   ): Promise<MembershipRecord[]> {
-    const { rows } = await this.pool.query<MembershipRow>(
+    const { rows } = await this.db.query<MembershipRow>(
       `SELECT ${MEMBERSHIP_COLUMNS}
          FROM memberships
         WHERE (scope_type = 'organization' AND scope_id = $1)
@@ -284,7 +284,7 @@ export class PostgresAuthStore implements AuthStore {
   }
 
   async deleteMembership(id: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query(
+    const { rowCount } = await this.db.query(
       `DELETE FROM memberships WHERE id = $1`,
       [id],
     );
@@ -292,7 +292,7 @@ export class PostgresAuthStore implements AuthStore {
   }
 
   async setPasswordHash(userId: string, passwordHash: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query(
+    const { rowCount } = await this.db.query(
       `UPDATE users SET password_hash = $2 WHERE id = $1`,
       [userId, passwordHash],
     );
@@ -300,6 +300,6 @@ export class PostgresAuthStore implements AuthStore {
   }
 
   async ping(): Promise<void> {
-    await this.pool.query("SELECT 1");
+    await this.db.query("SELECT 1");
   }
 }

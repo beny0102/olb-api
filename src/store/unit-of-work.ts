@@ -49,8 +49,8 @@ export async function runStoreTransaction<T>(
     // roll back together. This intentionally mirrors
     // PostgresLeagueStore.transaction() without changing its public shape.
     const stores: StoreTransaction = {
-      auth: new PostgresAuthStore(client as unknown as pg.Pool),
-      league: new PostgresLeagueStore(client as unknown as pg.Pool),
+      auth: new PostgresAuthStore(client),
+      league: new PostgresLeagueStore(client, true),
     };
     const result = await fn(stores);
     await client.query("COMMIT");

@@ -1166,7 +1166,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async lockGame(id: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query(
+    const { rowCount } = await this.db.query(
       `SELECT 1 FROM games WHERE id = $1 FOR UPDATE`,
       [id],
     );

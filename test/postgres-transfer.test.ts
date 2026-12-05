@@ -205,10 +205,20 @@ describe.skipIf(!enabled)("Postgres league transfer", () => {
     let committed = false;
     try {
       await client.query("BEGIN");
-      await client.query("UPDATE games SET seq = 0 WHERE id = $1", [game.id]);
+      // Lock the game row as the append path does, then let the trigger derive
+      // games.seq from the inserted event instead of writing it by hand.
+      await client.query("SELECT 1 FROM games WHERE id = $1 FOR UPDATE", [game.id]);
       await client.query(
         "INSERT INTO events (game_id, seq, body) VALUES ($1, 0, $2::jsonb)",
-        [game.id, JSON.stringify({ id: "0192f3d0-0000-7011-8000-000000000099", type: "note" })],
+        [
+          game.id,
+          JSON.stringify({
+            id: "0192f3d0-0000-7011-8000-000000000099",
+            gameId: game.id,
+            seq: 0,
+            type: "note",
+          }),
+        ],
       );
 
       const changed = structuredClone(bundle);
