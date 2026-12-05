@@ -310,6 +310,34 @@ describe.skipIf(!databaseUrl)("phase 4A data integrity (postgres)", () => {
     await insert("open");
   });
 
+  it("pages seasons in SQL with active first and a stable order", async () => {
+    const league = new PostgresLeagueStore(pool);
+    const organization = await league.upsertOrganization({
+      id: uuidv7(),
+      name: "Liga Páginas",
+      slug: `liga-paginas-${process.pid}`,
+      createdAt: new Date().toISOString(),
+    });
+    const season = (name: string, year: number, status: "active" | "archived") =>
+      league.upsertSeason({
+        id: uuidv7(),
+        organizationId: organization.id,
+        name,
+        year,
+        status,
+        startsOn: null,
+        endsOn: null,
+      });
+    await season("2024", 2024, "active");
+    await season("2026", 2026, "active");
+    await season("2027", 2027, "archived");
+
+    const first = await league.listSeasons(organization.id, { limit: 2 });
+    const second = await league.listSeasons(organization.id, { limit: 2, offset: 2 });
+    expect(first.map((row) => row.name)).toEqual(["2026", "2024"]);
+    expect(second.map((row) => row.name)).toEqual(["2027"]);
+  });
+
   it("removes polymorphic memberships when their scope is deleted", async () => {
     const auth = new PostgresAuthStore(pool);
     const league = new PostgresLeagueStore(pool);

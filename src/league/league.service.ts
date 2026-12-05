@@ -95,19 +95,7 @@ export class LeagueService {
     organizationId?: string,
     page?: PageOptions,
   ): Promise<SeasonRecord[]> {
-    const seasons = await this.league.listSeasons(organizationId);
-    const sorted = seasons.sort(
-      (a, b) =>
-        Number(b.status === "active") - Number(a.status === "active") ||
-        b.year - a.year ||
-        a.name.localeCompare(b.name) ||
-        a.id.localeCompare(b.id),
-    );
-    if (page === undefined) return sorted;
-    const offset = page.offset ?? 0;
-    return page.limit === undefined
-      ? sorted.slice(offset)
-      : sorted.slice(offset, offset + page.limit);
+    return this.league.listSeasons(organizationId, page);
   }
 
   countSeasons(organizationId?: string): Promise<number> {

@@ -796,7 +796,7 @@ export class PostgresLeagueStore implements LeagueStore {
       query += ` WHERE organization_id = $${params.length}`;
     }
     params.push(page?.limit ?? null);
-    query += ` ORDER BY year DESC, name ASC, id ASC LIMIT $${params.length}`;
+    query += ` ORDER BY (status = 'active') DESC, year DESC, name ASC, id ASC LIMIT $${params.length}`;
     params.push(page?.offset ?? 0);
     query += ` OFFSET $${params.length}`;
 

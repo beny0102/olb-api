@@ -350,7 +350,13 @@ export class MemoryLeagueStore implements LeagueStore {
   ): Promise<SeasonRecord[]> {
     const rows = [...this.seasons.values()]
       .filter((row) => organizationId === undefined || row.organizationId === organizationId)
-      .sort((a, b) => b.year - a.year || compareText(a.name, b.name) || compareText(a.id, b.id))
+      .sort(
+        (a, b) =>
+          Number(b.status === "active") - Number(a.status === "active") ||
+          b.year - a.year ||
+          compareText(a.name, b.name) ||
+          compareText(a.id, b.id),
+      )
       .map((record) => ({ ...record }));
     return pageRows(rows, page);
   }

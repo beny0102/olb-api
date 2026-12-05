@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import {
   SEED_COMPETITION_IDS,
   SEED_ORGANIZATION_ID,
@@ -6,7 +6,9 @@ import {
   SEED_TEAM_SEASON_IDS,
   seedLeague,
 } from "../src/scripts/league-seed.js";
+import { LeagueService } from "../src/league/league.service.js";
 import { MemoryLeagueStore } from "../src/store/memory-league.store.js";
+import type { EventStore } from "../src/store/store.js";
 
 describe("league store (memory)", () => {
   const store = new MemoryLeagueStore();
@@ -244,5 +246,40 @@ describe("league store (memory)", () => {
     expect(await store.listPlayersByOrganization(SEED_ORGANIZATION_ID)).toHaveLength(
       playerCount,
     );
+  });
+});
+
+describe("season paging", () => {
+  it("orders active seasons first and pages in the store", async () => {
+    const store = new MemoryLeagueStore();
+    const organization = await store.upsertOrganization({
+      id: "0192f3d0-0000-7000-8000-000000000501",
+      name: "Liga Páginas",
+      slug: "liga-paginas",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    const season = (id: string, name: string, year: number, status: "active" | "archived") =>
+      store.upsertSeason({
+        id,
+        organizationId: organization.id,
+        name,
+        year,
+        status,
+        startsOn: null,
+        endsOn: null,
+      });
+    await season("0192f3d0-0000-7000-8000-000000000502", "2024", 2024, "active");
+    await season("0192f3d0-0000-7000-8000-000000000503", "2026", 2026, "active");
+    await season("0192f3d0-0000-7000-8000-000000000504", "2027", 2027, "archived");
+
+    const first = await store.listSeasons(organization.id, { limit: 2 });
+    expect(first.map((row) => row.name)).toEqual(["2026", "2024"]);
+    const second = await store.listSeasons(organization.id, { limit: 2, offset: 2 });
+    expect(second.map((row) => row.name)).toEqual(["2027"]);
+
+    const forwarded = vi.spyOn(store, "listSeasons");
+    const service = new LeagueService(store, {} as EventStore);
+    await service.listSeasons(organization.id, { limit: 1, offset: 1 });
+    expect(forwarded).toHaveBeenCalledWith(organization.id, { limit: 1, offset: 1 });
   });
 });
