@@ -124,6 +124,19 @@ export class MemoryAuthStore implements AuthStore {
     return record ? { ...record } : null;
   }
 
+  async renewSession(id: string, expiresAt: string): Promise<SessionRecord | null> {
+    const record = this.sessions.get(id);
+    if (
+      !record ||
+      record.revokedAt !== null ||
+      Date.parse(expiresAt) <= Date.parse(record.expiresAt)
+    ) {
+      return null;
+    }
+    record.expiresAt = expiresAt;
+    return { ...record };
+  }
+
   async revokeSession(tokenHash: string): Promise<void> {
     const record = [...this.sessions.values()].find((row) => row.tokenHash === tokenHash);
     if (record && record.revokedAt === null) {

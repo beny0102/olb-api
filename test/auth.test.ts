@@ -2,13 +2,14 @@ import type { INestApplication } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
 import { randomBytes, scryptSync } from "node:crypto";
 import request from "supertest";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppModule } from "../src/app.module.js";
 import { seedAuth, SEED_AUTH_EMAILS } from "../src/auth/auth-seed.js";
 import { AuthService, hashToken } from "../src/auth/auth.service.js";
 import { AUTH_STORE, type AuthStore } from "../src/auth/auth.store.js";
 import { MemoryAuthStore } from "../src/auth/memory-auth.store.js";
 import { hashPassword } from "../src/auth/passwords.js";
+import { loadConfig } from "../src/config/config.js";
 import { GameNotFoundFilter } from "../src/filters/game-not-found.filter.js";
 import {
   SEED_COMPETITION_IDS,
@@ -444,7 +445,7 @@ describe("login-time password rehash", () => {
       return createSession(input);
     };
 
-    const service = new AuthService(store);
+    const service = new AuthService(store, loadConfig({}));
     const result = await service.login({ email, password });
     expect(result.token).toEqual(expect.any(String));
     expect(sessionsCreated).toBe(1);
@@ -494,7 +495,7 @@ describe("login-time password rehash", () => {
       return createSession(input);
     };
 
-    const service = new AuthService(store);
+    const service = new AuthService(store, loadConfig({}));
     await expect(service.login({ email, password })).rejects.toMatchObject({
       status: 401,
       message: "invalid credentials",
@@ -503,5 +504,106 @@ describe("login-time password rehash", () => {
     expect((await store.getUserById(user.id))?.passwordHash).toBe(
       store.concurrentHash,
     );
+  });
+});
+
+describe("session policy", () => {
+  const HOUR_MS = 60 * 60 * 1000;
+  const MINUTE_MS = 60 * 1000;
+  const START = new Date("2026-01-01T00:00:00.000Z");
+  const EMAIL = "session-policy@liga-metropolitana.olb";
+  const PASSWORD = "session-policy-password-1";
+
+  let store: MemoryAuthStore;
+  let service: AuthService;
+  let userId: string;
+
+  beforeEach(async () => {
+    store = new MemoryAuthStore();
+    const user = await store.createUser({
+      id: "0192f3d0-0000-7002-8000-000000000099",
+      email: EMAIL,
+      name: "Session Policy",
+      passwordHash: await hashPassword(PASSWORD),
+      status: "active",
+      createdAt: START.toISOString(),
+    });
+    userId = user.id;
+    service = new AuthService(store, loadConfig({}));
+    vi.useFakeTimers();
+    vi.setSystemTime(START);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function login(): Promise<string> {
+    return (await service.login({ email: EMAIL, password: PASSWORD })).token;
+  }
+
+  it("expires a session after 24 hours without activity", async () => {
+    const token = await login();
+    vi.advanceTimersByTime(24 * HOUR_MS + 1);
+    expect(await service.authenticate(token)).toBeNull();
+  });
+
+  it("extends the expiry after 15 minutes without writing before that", async () => {
+    const token = await login();
+    const renew = vi.spyOn(store, "renewSession");
+
+    vi.advanceTimersByTime(14 * MINUTE_MS);
+    expect(await service.authenticate(token)).not.toBeNull();
+    expect(renew).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(MINUTE_MS);
+    const renewed = await service.authenticate(token);
+    expect(renewed).not.toBeNull();
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect(renewed!.expiresAt).toBe(
+      new Date(START.getTime() + 15 * MINUTE_MS + 24 * HOUR_MS).toISOString(),
+    );
+
+    vi.advanceTimersByTime(14 * MINUTE_MS);
+    expect(await service.authenticate(token)).not.toBeNull();
+    expect(renew).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(MINUTE_MS);
+    expect(await service.authenticate(token)).not.toBeNull();
+    expect(renew).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops renewing at the absolute maximum lifetime", async () => {
+    const capped = new AuthService(
+      store,
+      loadConfig({ SESSION_TTL_HOURS: "24", SESSION_MAX_DAYS: "2" }),
+    );
+    const token = (
+      await capped.login({ email: EMAIL, password: PASSWORD })
+    ).token;
+
+    vi.advanceTimersByTime(23 * HOUR_MS + 50 * MINUTE_MS);
+    const renewed = await capped.authenticate(token);
+    expect(renewed).not.toBeNull();
+
+    vi.advanceTimersByTime(24 * HOUR_MS + 10 * MINUTE_MS);
+    expect(await capped.authenticate(token)).toBeNull();
+  });
+
+  it("caps a stored expiry at SESSION_MAX_DAYS from creation", async () => {
+    const token = "overlong-session-token";
+    await store.createSession({
+      id: "0192f3d0-0000-7002-8000-000000000098",
+      userId,
+      tokenHash: hashToken(token),
+      createdAt: START.toISOString(),
+      expiresAt: new Date(
+        START.getTime() + 30 * 24 * HOUR_MS,
+      ).toISOString(),
+      revokedAt: null,
+    });
+
+    vi.setSystemTime(START.getTime() + 7 * 24 * HOUR_MS + 1);
+    expect(await service.authenticate(token)).toBeNull();
   });
 });

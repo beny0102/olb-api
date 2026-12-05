@@ -221,6 +221,16 @@ export class PostgresAuthStore implements AuthStore {
     return rows[0] ? toSession(rows[0]) : null;
   }
 
+  async renewSession(id: string, expiresAt: string): Promise<SessionRecord | null> {
+    const { rows } = await this.db.query<SessionRow>(
+      `UPDATE sessions SET expires_at = $2
+        WHERE id = $1 AND revoked_at IS NULL AND expires_at < $2
+        RETURNING id, user_id, token_hash, created_at, expires_at, revoked_at`,
+      [id, expiresAt],
+    );
+    return rows[0] ? toSession(rows[0]) : null;
+  }
+
   async revokeSession(tokenHash: string): Promise<void> {
     await this.db.query(
       `UPDATE sessions SET revoked_at = now()
