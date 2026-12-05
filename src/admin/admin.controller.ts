@@ -9,10 +9,13 @@ import {
   Patch,
   Post,
   Query,
+  Res,
   UseGuards,
 } from "@nestjs/common";
+import type { Response } from "express";
 import { CurrentAuth, AuthGuard } from "../auth/auth.guard.js";
 import type { AuthContext } from "../auth/auth.service.js";
+import type { PageOptions } from "../store/league.store.js";
 import { AdminService } from "./admin.service.js";
 
 function parseForce(value: string | undefined): boolean {
@@ -21,30 +24,78 @@ function parseForce(value: string | undefined): boolean {
   throw new BadRequestException("force must be true or false");
 }
 
+function parsePage(limit: string | undefined, offset: string | undefined): PageOptions {
+  const page: PageOptions = {};
+  if (limit !== undefined && limit !== "") {
+    const parsed = Number(limit);
+    if (!Number.isInteger(parsed) || parsed <= 0) {
+      throw new BadRequestException("limit must be a positive integer");
+    }
+    page.limit = parsed;
+  }
+  if (offset !== undefined && offset !== "") {
+    const parsed = Number(offset);
+    if (!Number.isInteger(parsed) || parsed < 0) {
+      throw new BadRequestException("offset must be a non-negative integer");
+    }
+    page.offset = parsed;
+  }
+  return page;
+}
+
 @Controller("admin")
 @UseGuards(AuthGuard)
 export class AdminController {
   constructor(@Inject(AdminService) private readonly admin: AdminService) {}
 
   @Get("organizations")
-  listOrganizations(@CurrentAuth() auth: AuthContext) {
-    return this.admin.listOrganizations(auth);
+  async listOrganizations(
+    @CurrentAuth() auth: AuthContext,
+    @Res({ passthrough: true }) response: Response,
+    @Query("limit") limit?: string,
+    @Query("offset") offset?: string,
+  ) {
+    const page = parsePage(limit, offset);
+    const [rows, total] = await Promise.all([
+      this.admin.listOrganizations(auth, page),
+      this.admin.countOrganizations(auth),
+    ]);
+    response.setHeader("X-Total-Count", String(total));
+    return rows;
   }
 
   @Get("organizations/:id/teams")
-  listOrganizationTeams(
+  async listOrganizationTeams(
     @CurrentAuth() auth: AuthContext,
+    @Res({ passthrough: true }) response: Response,
     @Param("id") id: string,
+    @Query("limit") limit?: string,
+    @Query("offset") offset?: string,
   ) {
-    return this.admin.listOrganizationTeams(auth, id);
+    const page = parsePage(limit, offset);
+    const [rows, total] = await Promise.all([
+      this.admin.listOrganizationTeams(auth, id, page),
+      this.admin.countOrganizationTeams(auth, id),
+    ]);
+    response.setHeader("X-Total-Count", String(total));
+    return rows;
   }
 
   @Get("organizations/:id/players")
-  listOrganizationPlayers(
+  async listOrganizationPlayers(
     @CurrentAuth() auth: AuthContext,
+    @Res({ passthrough: true }) response: Response,
     @Param("id") id: string,
+    @Query("limit") limit?: string,
+    @Query("offset") offset?: string,
   ) {
-    return this.admin.listOrganizationPlayers(auth, id);
+    const page = parsePage(limit, offset);
+    const [rows, total] = await Promise.all([
+      this.admin.listOrganizationPlayers(auth, id, page),
+      this.admin.countOrganizationPlayers(auth, id),
+    ]);
+    response.setHeader("X-Total-Count", String(total));
+    return rows;
   }
 
   @Patch("organizations/:id")

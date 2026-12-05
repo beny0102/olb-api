@@ -48,6 +48,20 @@ describe("league reads over the seeded catalog", () => {
     });
   });
 
+  it("paginates league lists while keeping the array body", async () => {
+    const page = await request(app.getHttpServer())
+      .get(`/seasons/${SEED_SEASON_ID}/competitions?limit=1&offset=1`)
+      .expect(200);
+    expect(page.body).toHaveLength(1);
+    expect(page.headers["x-total-count"]).toBe("2");
+
+    const all = await request(app.getHttpServer())
+      .get(`/seasons/${SEED_SEASON_ID}/competitions`)
+      .expect(200);
+    expect(all.body).toHaveLength(2);
+    expect(all.headers["x-total-count"]).toBe("2");
+  });
+
   it("lists one active season and filters by organization", async () => {
     const response = await request(app.getHttpServer()).get("/seasons").expect(200);
 

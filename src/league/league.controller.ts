@@ -1,9 +1,42 @@
-import { Controller, Get, Inject, Param, Query } from "@nestjs/common";
+import {
+  BadRequestException,
+  Controller,
+  Get,
+  Inject,
+  Param,
+  Query,
+  Res,
+} from "@nestjs/common";
+import type { Response } from "express";
+import type { PageOptions } from "../store/league.store.js";
 import { LeagueService } from "./league.service.js";
 import { StatsService } from "./stats.service.js";
 
 function optional(value: string | undefined): string | undefined {
   return value === undefined || value === "" ? undefined : value;
+}
+
+function parsePage(limit: string | undefined, offset: string | undefined): PageOptions {
+  const page: PageOptions = {};
+  if (limit !== undefined && limit !== "") {
+    const parsed = Number(limit);
+    if (!Number.isInteger(parsed) || parsed <= 0) {
+      throw new BadRequestException("limit must be a positive integer");
+    }
+    page.limit = parsed;
+  }
+  if (offset !== undefined && offset !== "") {
+    const parsed = Number(offset);
+    if (!Number.isInteger(parsed) || parsed < 0) {
+      throw new BadRequestException("offset must be a non-negative integer");
+    }
+    page.offset = parsed;
+  }
+  return page;
+}
+
+function setTotal(response: Response, total: number): void {
+  response.setHeader("X-Total-Count", String(total));
 }
 
 @Controller()
@@ -14,13 +47,35 @@ export class LeagueController {
   ) {}
 
   @Get("organizations")
-  organizations() {
-    return this.league.listOrganizations();
+  async organizations(
+    @Res({ passthrough: true }) response: Response,
+    @Query("limit") limit?: string,
+    @Query("offset") offset?: string,
+  ) {
+    const page = parsePage(limit, offset);
+    const [rows, total] = await Promise.all([
+      this.league.listOrganizations(page),
+      this.league.countOrganizations(),
+    ]);
+    setTotal(response, total);
+    return rows;
   }
 
   @Get("seasons")
-  seasons(@Query("organizationId") organizationId?: string) {
-    return this.league.listSeasons(optional(organizationId));
+  async seasons(
+    @Res({ passthrough: true }) response: Response,
+    @Query("organizationId") organizationId?: string,
+    @Query("limit") limit?: string,
+    @Query("offset") offset?: string,
+  ) {
+    const page = parsePage(limit, offset);
+    const scopedId = optional(organizationId);
+    const [rows, total] = await Promise.all([
+      this.league.listSeasons(scopedId, page),
+      this.league.countSeasons(scopedId),
+    ]);
+    setTotal(response, total);
+    return rows;
   }
 
   @Get("seasons/:id")
@@ -29,13 +84,35 @@ export class LeagueController {
   }
 
   @Get("seasons/:id/competitions")
-  competitions(@Param("id") id: string) {
-    return this.league.listCompetitions(id);
+  async competitions(
+    @Res({ passthrough: true }) response: Response,
+    @Param("id") id: string,
+    @Query("limit") limit?: string,
+    @Query("offset") offset?: string,
+  ) {
+    const page = parsePage(limit, offset);
+    const [rows, total] = await Promise.all([
+      this.league.listCompetitions(id, page),
+      this.league.countCompetitions(id),
+    ]);
+    setTotal(response, total);
+    return rows;
   }
 
   @Get("competitions/:id/teams")
-  teams(@Param("id") id: string) {
-    return this.league.listTeams(id);
+  async teams(
+    @Res({ passthrough: true }) response: Response,
+    @Param("id") id: string,
+    @Query("limit") limit?: string,
+    @Query("offset") offset?: string,
+  ) {
+    const page = parsePage(limit, offset);
+    const [rows, total] = await Promise.all([
+      this.league.listTeams(id, page),
+      this.league.countTeams(id),
+    ]);
+    setTotal(response, total);
+    return rows;
   }
 
   @Get("team-seasons/:id")
@@ -44,8 +121,21 @@ export class LeagueController {
   }
 
   @Get("seasons/:id/games")
-  games(@Param("id") id: string, @Query("competitionId") competitionId?: string) {
-    return this.league.listGames(id, optional(competitionId));
+  async games(
+    @Res({ passthrough: true }) response: Response,
+    @Param("id") id: string,
+    @Query("competitionId") competitionId?: string,
+    @Query("limit") limit?: string,
+    @Query("offset") offset?: string,
+  ) {
+    const page = parsePage(limit, offset);
+    const scopedId = optional(competitionId);
+    const [rows, total] = await Promise.all([
+      this.league.listGames(id, scopedId, page),
+      this.league.countGames(id, scopedId),
+    ]);
+    setTotal(response, total);
+    return rows;
   }
 
   @Get("seasons/:id/standings")

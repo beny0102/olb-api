@@ -23,6 +23,7 @@ import {
   type LeagueGameRecord,
   type LeagueStore,
   type OrganizationRecord,
+  type PageOptions,
   type PlayerRecord,
   type RosterEntryRecord,
   type RosterImportRowInput,
@@ -88,34 +89,57 @@ export class AdminService {
     @Inject(EVENT_STORE) private readonly events: EventStore,
   ) {}
 
-  listOrganizations(auth: AuthContext): Promise<OrganizationRecord[]> {
-    return this.access.organizationsFor(auth);
+  async listOrganizations(
+    auth: AuthContext,
+    page?: PageOptions,
+  ): Promise<OrganizationRecord[]> {
+    const organizations = await this.access.organizationsFor(auth);
+    if (page === undefined) return organizations;
+    const offset = page.offset ?? 0;
+    return page.limit === undefined
+      ? organizations.slice(offset)
+      : organizations.slice(offset, offset + page.limit);
   }
 
-  /**
-   * Every team of the organization for the admin console. Not paginated: a
-   * league holds tens of teams. Ordered by name by the store.
-   */
+  async countOrganizations(auth: AuthContext): Promise<number> {
+    return (await this.access.organizationsFor(auth)).length;
+  }
+
+  /** Teams of the organization, ordered by name by the store. */
   async listOrganizationTeams(
     auth: AuthContext,
     id: string,
+    page?: PageOptions,
   ): Promise<TeamRecord[]> {
     const organization = await this.requireOrganizationV7(id);
     this.scopes.assertOrgAdmin(auth, organization.id);
-    return this.league.listTeamsByOrganization(organization.id);
+    return this.league.listTeamsByOrganization(organization.id, page);
   }
 
-  /**
-   * Every player of the organization for the admin console. Not paginated: a
-   * league holds hundreds of players. Ordered by last name, then first name.
-   */
+  async countOrganizationTeams(auth: AuthContext, id: string): Promise<number> {
+    const organization = await this.requireOrganizationV7(id);
+    this.scopes.assertOrgAdmin(auth, organization.id);
+    return this.league.countTeamsByOrganization(organization.id);
+  }
+
+  /** Players of the organization, ordered by last name then first name. */
   async listOrganizationPlayers(
     auth: AuthContext,
     id: string,
+    page?: PageOptions,
   ): Promise<PlayerRecord[]> {
     const organization = await this.requireOrganizationV7(id);
     this.scopes.assertOrgAdmin(auth, organization.id);
-    return this.league.listPlayersByOrganization(organization.id);
+    return this.league.listPlayersByOrganization(organization.id, page);
+  }
+
+  async countOrganizationPlayers(
+    auth: AuthContext,
+    id: string,
+  ): Promise<number> {
+    const organization = await this.requireOrganizationV7(id);
+    this.scopes.assertOrgAdmin(auth, organization.id);
+    return this.league.countPlayersByOrganization(organization.id);
   }
 
   async updateOrganization(
@@ -132,13 +156,8 @@ export class AdminService {
     const name = valueOr(patchString(input, "name"), organization.name);
     const slug = valueOr(patchString(input, "slug", MAX_SLUG), organization.slug);
 
-    if (slug !== organization.slug) {
-      const organizations = await this.league.listOrganizations();
-      if (organizations.some((row) => row.id !== organization.id && row.slug === slug)) {
-        throw new ConflictException(`organization slug ${slug} already exists`);
-      }
-    }
-
+    // The unique index is the authority; a concurrent writer cannot slip
+    // between a check and this update. The exception filter maps 23505 to 409.
     const updated = await this.league.updateOrganization({
       ...organization,
       name,
@@ -158,11 +177,7 @@ export class AdminService {
     const year = requiredInteger(input, "year", 1900, 9999);
     const status = requiredEnum<SeasonStatus>(input, "status", SEASON_STATUSES);
 
-    const existing = await this.league.listSeasons(organizationId);
-    if (existing.some((season) => season.year === year)) {
-      throw new ConflictException(`season ${year} already exists for this organization`);
-    }
-
+    // `seasons(organization_id, year)` is unique; conflicts surface as 409.
     const season = await this.league.upsertSeason({
       id: uuidv7(),
       organizationId,
@@ -200,15 +215,7 @@ export class AdminService {
     const startsOn = valueOr(patchNullableDate(input, "startsOn"), season.startsOn);
     const endsOn = valueOr(patchNullableDate(input, "endsOn"), season.endsOn);
 
-    if (year !== season.year) {
-      const siblings = await this.league.listSeasons(season.organizationId);
-      if (siblings.some((row) => row.id !== season.id && row.year === year)) {
-        throw new ConflictException(
-          `season ${year} already exists for this organization`,
-        );
-      }
-    }
-
+    // The `(organization_id, year)` unique index maps to 409 in the filter.
     const updated = await this.league.updateSeason({
       ...season,
       name,
@@ -348,10 +355,8 @@ export class AdminService {
     this.scopes.assertOrgAdmin(auth, organizationId);
 
     const slug = requiredString(input, "slug", MAX_SLUG);
-    if (await this.league.getTeamBySlug(slug)) {
-      throw new ConflictException(`team slug ${slug} already exists`);
-    }
 
+    // `teams.slug` is unique; the filter answers 409 without a read-then-write.
     return this.league.upsertTeam({
       id: uuidv7(),
       organizationId,
@@ -376,13 +381,7 @@ export class AdminService {
       team.abbreviation,
     );
 
-    if (slug !== team.slug) {
-      const existing = await this.league.getTeamBySlug(slug);
-      if (existing && existing.id !== team.id) {
-        throw new ConflictException(`team slug ${slug} already exists`);
-      }
-    }
-
+    // `teams.slug` is unique; the filter maps a collision to 409.
     const updated = await this.league.updateTeam({
       ...team,
       name,
@@ -476,15 +475,7 @@ export class AdminService {
       }
     }
 
-    if (name !== teamSeason.name) {
-      const siblings = await this.league.listTeamSeasonsBySeason(teamSeason.seasonId);
-      if (siblings.some((row) => row.id !== teamSeason.id && row.name === name)) {
-        throw new ConflictException(
-          `team season name ${name} already exists in this season`,
-        );
-      }
-    }
-
+    // `(season_id, name)` is unique; the filter maps a collision to 409.
     const updated = await this.league.updateTeamSeason({
       ...teamSeason,
       competitionId,

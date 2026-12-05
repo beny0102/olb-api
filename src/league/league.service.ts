@@ -12,6 +12,7 @@ import {
   type LeagueGameRecord,
   type LeagueStore,
   type OrganizationRecord,
+  type PageOptions,
   type RosterEntryRecord,
   type SeasonRecord,
   type TeamSeasonRecord,
@@ -82,19 +83,35 @@ export class LeagueService {
     @Inject(EVENT_STORE) private readonly events: EventStore,
   ) {}
 
-  listOrganizations(): Promise<OrganizationRecord[]> {
-    return this.league.listOrganizations();
+  listOrganizations(page?: PageOptions): Promise<OrganizationRecord[]> {
+    return this.league.listOrganizations(page);
   }
 
-  async listSeasons(organizationId?: string): Promise<SeasonRecord[]> {
+  countOrganizations(): Promise<number> {
+    return this.league.countOrganizations();
+  }
+
+  async listSeasons(
+    organizationId?: string,
+    page?: PageOptions,
+  ): Promise<SeasonRecord[]> {
     const seasons = await this.league.listSeasons(organizationId);
-    return seasons.sort(
+    const sorted = seasons.sort(
       (a, b) =>
         Number(b.status === "active") - Number(a.status === "active") ||
         b.year - a.year ||
         a.name.localeCompare(b.name) ||
         a.id.localeCompare(b.id),
     );
+    if (page === undefined) return sorted;
+    const offset = page.offset ?? 0;
+    return page.limit === undefined
+      ? sorted.slice(offset)
+      : sorted.slice(offset, offset + page.limit);
+  }
+
+  countSeasons(organizationId?: string): Promise<number> {
+    return this.league.countSeasons(organizationId);
   }
 
   async getSeason(id: string): Promise<SeasonOverview> {
@@ -103,16 +120,30 @@ export class LeagueService {
     return { season, competitions: await this.league.listCompetitions(season.id) };
   }
 
-  async listCompetitions(seasonId: string): Promise<CompetitionRecord[]> {
+  async listCompetitions(
+    seasonId: string,
+    page?: PageOptions,
+  ): Promise<CompetitionRecord[]> {
     assertLeagueId(seasonId, "season");
     const season = await this.requireSeason(seasonId);
-    return this.league.listCompetitions(season.id);
+    return this.league.listCompetitions(season.id, page);
   }
 
-  async listTeams(competitionId: string): Promise<TeamSeasonRecord[]> {
+  countCompetitions(seasonId: string): Promise<number> {
+    return this.league.countCompetitions(seasonId);
+  }
+
+  async listTeams(
+    competitionId: string,
+    page?: PageOptions,
+  ): Promise<TeamSeasonRecord[]> {
     assertLeagueId(competitionId, "competition");
     const competition = await this.requireCompetition(competitionId);
-    return this.league.listTeams(competition.id);
+    return this.league.listTeams(competition.id, page);
+  }
+
+  countTeams(competitionId: string): Promise<number> {
+    return this.league.countTeams(competitionId);
   }
 
   async getTeamSeason(id: string): Promise<TeamSeasonView> {
@@ -130,12 +161,20 @@ export class LeagueService {
     };
   }
 
-  async listGames(seasonId: string, competitionId?: string): Promise<LeagueGameView[]> {
+  async listGames(
+    seasonId: string,
+    competitionId?: string,
+    page?: PageOptions,
+  ): Promise<LeagueGameView[]> {
     assertLeagueId(seasonId, "season");
     const season = await this.requireSeason(seasonId);
     await this.optionalCompetition(season.id, competitionId);
-    const games = await this.league.listGames(season.id, competitionId);
+    const games = await this.league.listGames(season.id, competitionId, page);
     return Promise.all(games.map((game) => this.gameView(game)));
+  }
+
+  countGames(seasonId: string, competitionId?: string): Promise<number> {
+    return this.league.countGames(seasonId, competitionId);
   }
 
   async getGame(id: string): Promise<LeagueGameDetail> {

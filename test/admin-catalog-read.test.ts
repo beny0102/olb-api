@@ -62,6 +62,18 @@ function compareText(a: string, b: string): number {
 }
 
 describe("admin catalog reads", () => {
+  it("paginates organization teams with a total header", async () => {
+    const response = await get(
+      `/admin/organizations/${SEED_ORGANIZATION_ID}/teams?limit=2&offset=1`,
+      adminToken,
+    ).expect(200);
+    expect(response.body.map((row: { name: string }) => row.name)).toEqual([
+      "Faros",
+      "Mantarrayos",
+    ]);
+    expect(response.headers["x-total-count"]).toBe("4");
+  });
+
   it("lists every team of the organization for an organization admin", async () => {
     const response = await get(
       `/admin/organizations/${SEED_ORGANIZATION_ID}/teams`,
