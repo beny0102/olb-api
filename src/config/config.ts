@@ -7,6 +7,7 @@ export const DEFAULT_PORT = 3000;
 export const DEFAULT_SSE_MAX_CONNECTIONS = 500;
 export const DEFAULT_SSE_MAX_PER_IP = 20;
 export const DEFAULT_SSE_HEARTBEAT_MS = 15_000;
+export const DEFAULT_PG_CONNECTION_TIMEOUT_MS = 10_000;
 export const DEFAULT_LOG_LEVELS: readonly LogLevel[] = ["error", "warn", "log"];
 const LOG_LEVELS: readonly LogLevel[] = [
   "fatal",
@@ -34,6 +35,8 @@ export interface AppConfig {
   readonly pgSslRejectUnauthorized: boolean;
   /** PEM contents loaded at startup; never a path. */
   readonly pgSslCa: string | null;
+  /** Fails a pool checkout instead of waiting forever on a self-deadlock. */
+  readonly pgConnectionTimeoutMs: number;
   readonly redisUrl: string | null;
   readonly requireRedis: boolean;
   /** `false` when X-Forwarded-* headers must be ignored. */
@@ -255,6 +258,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const instanceId =
     env.INSTANCE_ID?.trim() || env.HOSTNAME?.trim() || randomUUID();
 
+  const pgConnectionTimeoutMs = readInteger(
+    "PG_CONNECTION_TIMEOUT_MS",
+    env.PG_CONNECTION_TIMEOUT_MS,
+    DEFAULT_PG_CONNECTION_TIMEOUT_MS,
+    100,
+    120_000,
+    problems,
+  );
+
+  if (isProduction && metricsEnabled && !metricsToken) {
+    problems.push("METRICS_TOKEN is required when METRICS_ENABLED=1 in production");
+  }
+
   const pgSsl = readBoolean("PGSSL", env.PGSSL, false, problems);
   const pgSslRejectUnauthorized = readBoolean(
     "PGSSL_REJECT_UNAUTHORIZED",
@@ -281,6 +297,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     pgSsl,
     pgSslRejectUnauthorized,
     pgSslCa,
+    pgConnectionTimeoutMs,
     redisUrl,
     requireRedis,
     trustProxyHops: readTrustProxy(env.TRUST_PROXY, problems),
@@ -311,19 +328,54 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   return config;
 }
 
-let cached: AppConfig | null = null;
+const CONFIG_ENV_KEYS = [
+  "ALLOW_KNOWN_DEMO_PASSWORDS",
+  "CORS_ORIGIN",
+  "DATABASE_URL",
+  "HOSTNAME",
+  "INSTANCE_ID",
+  "LOG_LEVEL",
+  "METRICS_ENABLED",
+  "METRICS_TOKEN",
+  "NODE_ENV",
+  "PG_CONNECTION_TIMEOUT_MS",
+  "PGSSL",
+  "PGSSL_CA",
+  "PGSSL_REJECT_UNAUTHORIZED",
+  "PORT",
+  "REDIS_URL",
+  "REQUIRE_REDIS",
+  "SETUP_TOKEN",
+  "SETUP_TOKEN_FILE",
+  "SSE_HEARTBEAT_MS",
+  "SSE_MAX_CONNECTIONS",
+  "SSE_MAX_PER_IP",
+  "TRUST_PROXY",
+] as const;
+
+const cached = new Map<string, AppConfig>();
+
+function configCacheKey(): string {
+  return JSON.stringify(CONFIG_ENV_KEYS.map((key) => process.env[key] ?? null));
+}
 
 /**
- * Returns the process-wide configuration, loading and validating it on first
- * use. Bootstrap calls this before Nest starts so operators see every problem
- * in one line per variable instead of a provider stack trace.
+ * Returns the configuration snapshot for the current environment. Bootstrap
+ * loads it once before Nest starts; tests that boot several apps with
+ * different URLs get a snapshot per configuration instead of leaking the
+ * first app's database into the next one.
  */
 export function getConfig(): AppConfig {
-  cached ??= loadConfig();
-  return cached;
+  const key = configCacheKey();
+  let config = cached.get(key);
+  if (!config) {
+    config = loadConfig();
+    cached.set(key, config);
+  }
+  return config;
 }
 
 /** Test seam for modules that need a fresh snapshot in the same process. */
 export function resetConfigCache(): void {
-  cached = null;
+  cached.clear();
 }

@@ -24,19 +24,21 @@ function parseForce(value: string | undefined): boolean {
   throw new BadRequestException("force must be true or false");
 }
 
+const MAX_PAGE_SIZE = 1000;
+
 function parsePage(limit: string | undefined, offset: string | undefined): PageOptions {
   const page: PageOptions = {};
   if (limit !== undefined && limit !== "") {
     const parsed = Number(limit);
-    if (!Number.isInteger(parsed) || parsed <= 0) {
-      throw new BadRequestException("limit must be a positive integer");
+    if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > MAX_PAGE_SIZE) {
+      throw new BadRequestException(`limit must be an integer between 1 and ${MAX_PAGE_SIZE}`);
     }
     page.limit = parsed;
   }
   if (offset !== undefined && offset !== "") {
     const parsed = Number(offset);
-    if (!Number.isInteger(parsed) || parsed < 0) {
-      throw new BadRequestException("offset must be a non-negative integer");
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      throw new BadRequestException("offset must be a safe non-negative integer");
     }
     page.offset = parsed;
   }

@@ -36,9 +36,9 @@ function withTimeout<T>(operation: Promise<T>, label: string): Promise<T> {
 
 /**
  * Readiness is stricter than liveness: the process must have finished its
- * migrations, reach Postgres and, when Redis is configured, have both the
- * publisher and the subscriber connected. A load balancer must not send game
- * writes to a replica that cannot read its own log.
+ * migrations and reach Postgres. Realtime is reported separately; a missing
+ * Redis degrades live streams but not the event log, so it only fails
+ * readiness when REQUIRE_REDIS explicitly makes Redis a dependency.
  */
 @Injectable()
 export class ReadinessService {
@@ -53,8 +53,9 @@ export class ReadinessService {
     const database = await this.databaseReachable();
     const migrations = database ? await this.migrationsApplied() : false;
     const realtime = await this.realtimeHealthy();
+    const realtimeRequired = this.config.requireRedis && this.stream.kind === "redis";
     return {
-      ready: database && migrations && realtime,
+      ready: database && migrations && (!realtimeRequired || realtime),
       database,
       migrations,
       realtime,

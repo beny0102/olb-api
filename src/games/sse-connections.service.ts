@@ -6,7 +6,7 @@ import {
   Optional,
   ServiceUnavailableException,
 } from "@nestjs/common";
-import { APP_CONFIG, loadConfig, type AppConfig } from "../config/config.js";
+import { APP_CONFIG, getConfig, type AppConfig } from "../config/config.js";
 import { normalizeClientIp } from "./client-ip.js";
 
 const RETRY_AFTER_SECONDS = 5;
@@ -39,7 +39,7 @@ export class SseConnectionsService {
   private readonly activeByIp = new Map<string, number>();
 
   constructor(
-    @Optional() @Inject(APP_CONFIG) config: AppConfig = loadConfig(),
+    @Optional() @Inject(APP_CONFIG) config: AppConfig = getConfig(),
   ) {
     this.max = config.sseMaxConnections;
     this.maxPerIp = config.sseMaxPerIp;

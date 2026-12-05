@@ -6,7 +6,7 @@ import type {
 } from "@olb/contract/types/realtime";
 import { ReplaySubject, defer, finalize, type Observable } from "rxjs";
 import type { GameState } from "@olb/contract/domain";
-import { APP_CONFIG, loadConfig, type AppConfig } from "../config/config.js";
+import { APP_CONFIG, getConfig, type AppConfig } from "../config/config.js";
 import { GAME_STREAM_BUS, type GameStreamBus, type GameStreamBusMessage } from "./game-stream.bus.js";
 
 /**
@@ -46,7 +46,7 @@ export class GameStreamService implements OnModuleInit, OnModuleDestroy {
 
   constructor(
     @Inject(GAME_STREAM_BUS) private readonly bus: GameStreamBus,
-    @Optional() @Inject(APP_CONFIG) config: AppConfig = loadConfig(),
+    @Optional() @Inject(APP_CONFIG) config: AppConfig = getConfig(),
   ) {
     this.instanceId = config.instanceId;
   }
@@ -98,6 +98,15 @@ export class GameStreamService implements OnModuleInit, OnModuleDestroy {
   observe(gameId: string, lastSeq: number): void {
     const stream = this.stream(gameId);
     stream.latestSeq = Math.max(stream.latestSeq, lastSeq);
+  }
+
+  /** Drops a primed stream when its snapshot failed before any subscriber. */
+  forget(gameId: string): void {
+    const stream = this.streams.get(gameId);
+    if (stream !== undefined && stream.subscribers === 0) {
+      this.streams.delete(gameId);
+      stream.subject.complete();
+    }
   }
 
   /** Current cursor for a game, or 0 when nothing has been observed locally. */

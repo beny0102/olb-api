@@ -24,7 +24,7 @@ import {
 import type { Event } from "@olb/contract/types";
 import { filter, interval, map, merge, of, type Observable } from "rxjs";
 import type { AuthContext } from "../auth/auth.service.js";
-import { APP_CONFIG, getConfig, loadConfig, type AppConfig } from "../config/config.js";
+import { APP_CONFIG, getConfig, type AppConfig } from "../config/config.js";
 import { MetricsService } from "../observability/metrics.service.js";
 import { PrivacyService } from "../privacy/privacy.service.js";
 import {
@@ -204,7 +204,7 @@ export class GamesService {
     @Inject(GameStreamService) private readonly stream: GameStreamService,
     @Inject(GameAccessService) private readonly access: GameAccessService,
     @Inject(PrivacyService) private readonly privacy: PrivacyService,
-    @Optional() @Inject(APP_CONFIG) private readonly config: AppConfig = loadConfig(),
+    @Optional() @Inject(APP_CONFIG) private readonly config: AppConfig = getConfig(),
     @Optional() @Inject(MetricsService)
     private readonly metrics?: MetricsService,
   ) {}
@@ -553,7 +553,17 @@ export class GamesService {
    * stale states arriving late from another API replica.
    */
   async streamGame(id: string): Promise<Observable<GameStreamMessage>> {
-    const snapshotState = await this.getState(id);
+    // Subscribe the replay buffer before reading the snapshot. An append that
+    // lands during the read is buffered, then the snapshot cursor tells the
+    // filter whether that buffered state is already covered.
+    this.stream.observe(id, -1);
+    let snapshotState;
+    try {
+      snapshotState = await this.getState(id);
+    } catch (error) {
+      this.stream.forget(id);
+      throw error;
+    }
     this.stream.observe(id, snapshotState.lastSeq);
     const snapshot = of(this.streamMessage("snapshot", id, snapshotState));
     const updates = this.stream.watch(id).pipe(

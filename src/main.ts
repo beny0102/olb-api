@@ -2,9 +2,9 @@ import "reflect-metadata";
 import { ConsoleLogger, Logger } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
-import { json as jsonBody } from "express";
 import { AppModule } from "./app.module.js";
-import { ConfigError, loadConfig } from "./config/config.js";
+import { configureBodyParsers } from "./body-parsers.js";
+import { ConfigError, getConfig } from "./config/config.js";
 import { CORS_EXPOSED_HEADERS } from "./cors.js";
 import { GameNotFoundFilter } from "./filters/game-not-found.filter.js";
 import { configureSecurity } from "./security-headers.js";
@@ -12,7 +12,7 @@ import { configureSecurity } from "./security-headers.js";
 async function bootstrap(): Promise<void> {
   let config;
   try {
-    config = loadConfig();
+    config = getConfig();
   } catch (error) {
     if (error instanceof ConfigError) {
       process.stderr.write(
@@ -41,11 +41,7 @@ async function bootstrap(): Promise<void> {
   if (config.trustProxyHops !== false) {
     app.set("trust proxy", config.trustProxyHops);
   }
-  // League import is the only endpoint that legitimately carries a whole
-  // season: every roster entry, game summary and redaction. 10 MB holds a
-  // large league with room to spare, and the parser is scoped to that route.
-  app.use("/admin/import", jsonBody({ limit: "10mb" }));
-  app.useBodyParser("json", { limit: "1mb" });
+  configureBodyParsers(app);
   app.useGlobalFilters(new GameNotFoundFilter());
   app.enableShutdownHooks();
 

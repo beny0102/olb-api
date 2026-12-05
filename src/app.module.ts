@@ -20,7 +20,7 @@ import { AUTH_STORE, type AuthStore } from "./auth/auth.store.js";
 import { MemoryAuthStore } from "./auth/memory-auth.store.js";
 import { PostgresAuthStore } from "./auth/postgres-auth.store.js";
 import { ScopesService } from "./auth/scopes.js";
-import { APP_CONFIG, loadConfig, type AppConfig } from "./config/config.js";
+import { APP_CONFIG, getConfig, type AppConfig } from "./config/config.js";
 import { HealthController } from "./health.controller.js";
 import { DatabaseErrorFilter } from "./filters/database-error.filter.js";
 import { ReadinessService } from "./health/readiness.service.js";
@@ -84,7 +84,7 @@ import { RequestLoggingInterceptor } from "./observability/request-logging.inter
   providers: [
     {
       provide: APP_CONFIG,
-      useFactory: (): AppConfig => loadConfig(),
+      useFactory: (): AppConfig => getConfig(),
     },
     {
       provide: APP_INTERCEPTOR,
@@ -175,7 +175,9 @@ import { RequestLoggingInterceptor } from "./observability/request-logging.inter
               ...(config.pgSslCa ? { ca: config.pgSslCa } : {}),
             }
           : undefined;
-        const pool = createPool(url, ssl);
+        const pool = createPool(url, ssl, {
+          connectionTimeoutMillis: config.pgConnectionTimeoutMs,
+        });
         await runMigrations(pool);
         return pool;
       },

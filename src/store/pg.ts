@@ -6,13 +6,20 @@ import pg from "pg";
 export const PG_POOL = Symbol("PG_POOL");
 const logger = new Logger("PostgresPool");
 
+function enabled(value: string | undefined): boolean {
+  const normalised = value?.trim().toLowerCase();
+  return normalised === "1" || normalised === "true";
+}
+
 function pgSsl(env: NodeJS.ProcessEnv): pg.PoolConfig["ssl"] {
-  if (env.PGSSL !== "true") return undefined;
+  if (!enabled(env.PGSSL)) return undefined;
 
   // TLS without certificate verification invites a machine-in-the-middle on
   // the database link. Verification is the default; the explicit opt-out
   // exists only for throwaway deployments that cannot present a CA.
-  const rejectUnauthorized = env.PGSSL_REJECT_UNAUTHORIZED !== "false";
+  const rejectUnauthorized = !["0", "false"].includes(
+    env.PGSSL_REJECT_UNAUTHORIZED?.trim().toLowerCase() ?? "",
+  );
   const caPath = env.PGSSL_CA;
   if (caPath) return { rejectUnauthorized, ca: readFileSync(caPath, "utf8") };
   return { rejectUnauthorized };
@@ -27,14 +34,21 @@ function pgSsl(env: NodeJS.ProcessEnv): pg.PoolConfig["ssl"] {
  * unhandled error and terminates the process. The pool discards that client;
  * readiness checks report the outage until Postgres is reachable again.
  */
+export interface CreatePoolOptions {
+  /** Bounds a checkout while another transaction holds the last client. */
+  connectionTimeoutMillis?: number;
+}
+
 export function createPool(
   url: string,
   ssl: pg.PoolConfig["ssl"] = pgSsl(process.env),
+  options: CreatePoolOptions = {},
 ): pg.Pool {
   const pool = new pg.Pool({
     connectionString: url,
     max: 10,
     ssl,
+    connectionTimeoutMillis: options.connectionTimeoutMillis ?? 10_000,
   });
   pool.on("error", () => {
     logger.error("Postgres pool discarded an idle client after a connection error");
