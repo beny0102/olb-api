@@ -1,6 +1,6 @@
 import type { INestApplication } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
-import { parseEvent } from "@olb/contract";
+import { PRIVATE_FIELDS, parseEvent } from "@olb/contract";
 import type { Event } from "@olb/contract/types";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -8,7 +8,11 @@ import { AppModule } from "../src/app.module.js";
 import { AUTH_STORE, type AuthStore } from "../src/auth/auth.store.js";
 import { hashPassword } from "../src/auth/passwords.js";
 import { GameNotFoundFilter } from "../src/filters/game-not-found.filter.js";
-import { REDACTED_TEXT } from "../src/privacy/free-text.js";
+import {
+  freeTextFields,
+  isRedactableField,
+  REDACTED_TEXT,
+} from "../src/privacy/free-text.js";
 import { SEED_TEAM_SEASON_IDS, seedLeague } from "../src/scripts/league-seed.js";
 import { LEAGUE_STORE, type LeagueStore } from "../src/store/league.store.js";
 import {
@@ -384,6 +388,25 @@ describe("free-text projection", () => {
   });
 });
 
+describe("free-text field map", () => {
+  it("derives every contract private field in the existing API path format", () => {
+    for (const [type, paths] of Object.entries(PRIVATE_FIELDS)) {
+      for (const path of paths) {
+        const fieldPath = path.startsWith("payload.")
+          ? `${type}.${path.slice("payload.".length)}`
+          : `${type}.${path}`;
+        expect(freeTextFields(type)).toContain(fieldPath);
+        expect(isRedactableField(type, fieldPath)).toBe(true);
+      }
+    }
+
+    expect(isRedactableField("note", "note.text")).toBe(true);
+    expect(isRedactableField("note", "note.actor.id")).toBe(true);
+    expect(isRedactableField("pitch", "note.text")).toBe(false);
+    expect(isRedactableField("future.play", "future.play.actor.id")).toBe(true);
+  });
+});
+
 describe("event redactions", () => {
   it("applies a redaction for members too and cannot be undone", async () => {
     const gameId = await createGame();
@@ -548,6 +571,49 @@ describe("free-text search", () => {
       field: "note.tags",
       snippet: "Tigre del Norte",
     });
+  });
+
+  it("searches and redacts actor.id for organization admins", async () => {
+    const gameId = await createGame();
+    await startGame(gameId);
+    const note = await append(gameId, {
+      type: "note",
+      source: "human",
+      actor: { kind: "user", id: "Ana Operadora" },
+      payload: { text: "sin nombre", tags: [] },
+    });
+
+    const found = await request(app.getHttpServer())
+      .get("/admin/free-text?q=ana%20operadora")
+      .set(bearer(adminToken))
+      .expect(200);
+    expect(found.body.items).toContainEqual({
+      gameId,
+      eventId: note.id,
+      seq: note.seq,
+      type: "note",
+      field: "note.actor.id",
+      snippet: "Ana Operadora",
+    });
+
+    await request(app.getHttpServer())
+      .post(`/admin/games/${gameId}/events/${note.id}/redactions`)
+      .set(bearer(adminToken))
+      .send({ fields: ["note.actor.id"], reason: "identity erasure" })
+      .expect(201);
+
+    const member = await events(gameId, adminToken);
+    expect(noteOf(member)).toMatchObject({
+      actor: { id: REDACTED_TEXT },
+      payload: { text: "sin nombre" },
+    });
+    for (const event of member) expect(() => parseEvent(event)).not.toThrow();
+
+    const after = await request(app.getHttpServer())
+      .get("/admin/free-text?q=ana%20operadora")
+      .set(bearer(adminToken))
+      .expect(200);
+    expect(after.body.items).toEqual([]);
   });
 });
 
