@@ -2,15 +2,18 @@ import "reflect-metadata";
 import { NestFactory } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import { AppModule } from "./app.module.js";
+import { resolveCorsOrigins } from "./cors.js";
 import { GameNotFoundFilter } from "./filters/game-not-found.filter.js";
+import { configureSecurity } from "./security-headers.js";
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     logger: ["error", "warn", "log"],
   });
 
-  const origin = process.env.CORS_ORIGIN;
-  app.enableCors({ origin: origin ? origin.split(",") : true });
+  const corsOrigins = resolveCorsOrigins();
+  app.enableCors({ origin: corsOrigins });
+  configureSecurity(app);
   // Behind the scaled gateway the client IP is in X-Forwarded-For. Only trust
   // it when explicitly configured; a direct deployment must not trust it.
   const trustProxy = process.env.TRUST_PROXY;
