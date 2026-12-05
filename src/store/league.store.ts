@@ -278,6 +278,13 @@ export interface LeagueStore {
    */
   transaction<T>(fn: (store: LeagueStore) => Promise<T>): Promise<T>;
 
+  /**
+   * Locks the shared game row for the rest of the current transaction.
+   * Returns false when the row does not exist. The memory store is
+   * single-threaded, so its lock is just the existence check.
+   */
+  lockGame(id: string): Promise<boolean>;
+
   ping(): Promise<void>;
 }
 

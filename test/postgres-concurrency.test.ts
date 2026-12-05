@@ -1,0 +1,228 @@
+import type { INestApplication } from "@nestjs/common";
+import { Test } from "@nestjs/testing";
+import { Pool } from "pg";
+import request from "supertest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { AppModule } from "../src/app.module.js";
+import { GameNotFoundFilter } from "../src/filters/game-not-found.filter.js";
+import {
+  SEED_COMPETITION_IDS,
+  SEED_SEASON_ID,
+  SEED_TEAM_SEASON_IDS,
+  seedLeague,
+} from "../src/scripts/league-seed.js";
+import { LEAGUE_STORE, type LeagueStore } from "../src/store/league.store.js";
+import { PG_POOL } from "../src/store/pg.js";
+import { ADMIN_PASSWORD, ADMIN_EMAIL, login, seedTestAuth } from "./support/auth.js";
+
+const enabled = Boolean(process.env.TEST_DATABASE_URL);
+const schema = `olb_concurrency_${process.pid}`;
+
+describe.skipIf(!enabled)("service concurrency on Postgres", () => {
+  let app: INestApplication;
+  let admin: Pool;
+  let pool: Pool;
+  let league: LeagueStore;
+  let previousDatabaseUrl: string | undefined;
+  let token: string;
+
+  beforeAll(async () => {
+    const databaseUrl = process.env.TEST_DATABASE_URL!;
+    previousDatabaseUrl = process.env.DATABASE_URL;
+    admin = new Pool({ connectionString: databaseUrl });
+    await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    await admin.query(`CREATE SCHEMA "${schema}"`);
+
+    const scoped = new URL(databaseUrl);
+    scoped.searchParams.set("options", `-c search_path=${schema}`);
+    process.env.DATABASE_URL = scoped.toString();
+
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = moduleRef.createNestApplication();
+    app.useGlobalFilters(new GameNotFoundFilter());
+    await app.init();
+    pool = app.get<Pool>(PG_POOL);
+    league = app.get<LeagueStore>(LEAGUE_STORE);
+
+    await seedLeague(league);
+    await seedTestAuth(app);
+    token = await login(app, ADMIN_EMAIL, ADMIN_PASSWORD);
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    await pool?.end();
+    await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    await admin.end();
+    if (previousDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = previousDatabaseUrl;
+  });
+
+  function send(method: "post" | "patch" | "delete", path: string) {
+    return request(app.getHttpServer())[method](path).set("authorization", `Bearer ${token}`);
+  }
+
+  async function createStandaloneGame(): Promise<string> {
+    const created = await send("post", "/games")
+      .send({ homeTeam: "Marlins", awayTeam: "Tiburones" })
+      .expect(201);
+    return created.body.id as string;
+  }
+
+  async function createCatalogGame(): Promise<string> {
+    const created = await send("post", "/admin/games")
+      .send({
+        seasonId: SEED_SEASON_ID,
+        competitionId: SEED_COMPETITION_IDS[0],
+        homeTeamSeasonId: SEED_TEAM_SEASON_IDS[0],
+        awayTeamSeasonId: SEED_TEAM_SEASON_IDS[1],
+        scheduledStart: "2026-06-01T23:00:00.000Z",
+      })
+      .expect(201);
+    return created.body.id as string;
+  }
+
+  it("lets a concurrent append win the race against delete, never losing the event", async () => {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const gameId = await createCatalogGame();
+      const [deleted, started] = await Promise.all([
+        send("delete", `/admin/games/${gameId}`).then((response) => response),
+        send("post", `/games/${gameId}/start`).send({}).then((response) => response),
+      ]);
+
+      if (started.status === 201) {
+        expect(deleted.status).toBe(409);
+        const events = await request(app.getHttpServer())
+          .get(`/games/${gameId}/events`)
+          .expect(200);
+        expect(events.body).toHaveLength(1);
+        expect(events.body[0].type).toBe("game.start");
+      } else {
+        expect(started.status).toBe(404);
+        expect(deleted.status).toBe(200);
+        await request(app.getHttpServer()).get(`/games/${gameId}`).expect(404);
+      }
+    }
+  });
+
+  it("refuses to delete a game that already has an event", async () => {
+    const gameId = await createCatalogGame();
+    await send("post", `/games/${gameId}/start`).send({}).expect(201);
+
+    await send("delete", `/admin/games/${gameId}`).expect(409);
+    const events = await request(app.getHttpServer())
+      .get(`/games/${gameId}/events`)
+      .expect(200);
+    expect(events.body).toHaveLength(1);
+  });
+
+  it("appends exactly one game.end for two concurrent finishes", async () => {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const gameId = await createStandaloneGame();
+      await send("post", `/games/${gameId}/start`).send({}).expect(201);
+
+      const [first, second] = await Promise.all([
+        send("post", `/games/${gameId}/finish`)
+          .send({ reason: "forfeit", finalScore: { home: 0, away: 0 } })
+          .then((response) => response),
+        send("post", `/games/${gameId}/finish`)
+          .send({ reason: "forfeit", finalScore: { home: 0, away: 0 } })
+          .then((response) => response),
+      ]);
+
+      expect([first.status, second.status].sort()).toEqual([201, 409]);
+      const events = await request(app.getHttpServer())
+        .get(`/games/${gameId}/events`)
+        .expect(200);
+      expect(events.body.filter((event: { type: string }) => event.type === "game.end")).toHaveLength(1);
+    }
+  });
+
+  it("rejects a second start and state-changing events after a terminal state", async () => {
+    const gameId = await createStandaloneGame();
+    await send("post", `/games/${gameId}/start`).send({}).expect(201);
+
+    const event = (type: string) => ({
+      type,
+      source: "human",
+      actor: { kind: "user", id: "usr_01HX" },
+      payload:
+        type === "game.start"
+          ? {}
+          : type === "game.end"
+            ? { reason: "forfeit", finalScore: { home: 0, away: 0 } }
+            : type === "note"
+              ? { text: "after the game" }
+              : { batter: "0192f3d0-0000-7000-8000-000000000100", code: "HR", runsBattedIn: 1 },
+    });
+
+    await send("post", `/games/${gameId}/events`).send(event("game.start")).expect(409);
+
+    await send("post", `/games/${gameId}/events`).send(event("game.end")).expect(201);
+    await send("post", `/games/${gameId}/events`).send(event("game.end")).expect(409);
+    await send("post", `/games/${gameId}/events`).send(event("ball_in_play")).expect(409);
+    await send("post", `/games/${gameId}/events`).send(event("note")).expect(201);
+  });
+
+  it("freezes game identity once there are events or a summary", async () => {
+    const target = {
+      seasonId: SEED_SEASON_ID,
+      competitionId: SEED_COMPETITION_IDS[1],
+      homeTeamSeasonId: SEED_TEAM_SEASON_IDS[2],
+      awayTeamSeasonId: SEED_TEAM_SEASON_IDS[3],
+    };
+
+    const played = await createCatalogGame();
+    await send("post", `/games/${played}/start`).send({}).expect(201);
+    const afterEvents = await send("patch", `/admin/games/${played}`)
+      .send(target)
+      .expect(409);
+    expect(afterEvents.body.message).toMatch(/frozen/);
+
+    const summarized = await createCatalogGame();
+    await league.upsertGameSummary({
+      gameId: summarized,
+      homeScore: 3,
+      awayScore: 1,
+      linescore: null,
+      teamBox: null,
+      source: "test",
+      updatedAt: "2026-06-02T00:00:00.000Z",
+    });
+    const afterSummary = await send("patch", `/admin/games/${summarized}`)
+      .send({ ...target, venue: "Parque Nuevo" })
+      .expect(409);
+    expect(afterSummary.body.message).toMatch(/summary.*frozen/);
+
+    const scheduled = await createCatalogGame();
+    const rescheduled = await send("patch", `/admin/games/${scheduled}`)
+      .send({ ...target, venue: "Parque Nuevo" })
+      .expect(200);
+    expect(rescheduled.body).toMatchObject({ venue: "Parque Nuevo" });
+  });
+
+  it("resolves a proposal once under two concurrent resolvers", async () => {
+    const gameId = await createStandaloneGame();
+    const created = await send("post", `/games/${gameId}/proposals`)
+      .send({ payload: { kind: "pitch", call: "S" } })
+      .expect(201);
+
+    const [accepted, rejected] = await Promise.all([
+      send("post", `/games/${gameId}/proposals/${created.body.id}/resolve`)
+        .send({ status: "accepted" })
+        .then((response) => response),
+      send("post", `/games/${gameId}/proposals/${created.body.id}/resolve`)
+        .send({ status: "rejected" })
+        .then((response) => response),
+    ]);
+
+    expect([accepted.status, rejected.status].sort()).toEqual([201, 201]);
+    expect(accepted.body.status).toBe(rejected.body.status);
+
+    const list = await request(app.getHttpServer())
+      .get(`/games/${gameId}/proposals?status=all`)
+      .expect(200);
+    expect(list.body).toHaveLength(1);
+    expect(list.body[0].status).toBe(accepted.body.status);
+  });
+});

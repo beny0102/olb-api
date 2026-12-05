@@ -10,6 +10,7 @@ import {
   computeStandings,
   finishError,
   foldGame,
+  isKnownEventType,
   rulesFor,
   validateEvent,
   type EffectiveRules,
@@ -59,6 +60,31 @@ const END_REASONS = [
   "other",
 ] as const;
 type EndReason = (typeof END_REASONS)[number];
+
+/** Known events that only annotate the log and never move the projection. */
+const AUDIT_ONLY_EVENTS = new Set([
+  "amendment",
+  "discrepancy",
+  "ejection",
+  "note",
+]);
+
+function isTerminal(status: GameState["status"]): boolean {
+  return status === "final" || status === "forfeit";
+}
+
+/**
+ * A correction (`revisionOf`) is a new event that changes the fold, and it
+ * must remain possible after the final out. Everything else the contract
+ * knows either starts, resumes or scores, so a terminal game rejects it.
+ * Unknown event types are opaque to this build's fold and are allowed.
+ */
+function movesProjection(event: StoredEvent): boolean {
+  if (typeof (event as { revisionOf?: unknown }).revisionOf === "string") {
+    return false;
+  }
+  return isKnownEventType(event.type) && !AUDIT_ONLY_EVENTS.has(event.type);
+}
 
 /**
  * A path id that is not a UUIDv7 cannot exist, so it is a 404 rather than a
@@ -543,6 +569,19 @@ export class GamesService {
    */
   private validateAppend(events: readonly StoredEvent[], event: StoredEvent): void {
     const state = foldGame(events);
+
+    // Contract validation covers inning/game endings, but not the lifecycle
+    // itself. These checks run inside the append lock, so two concurrent
+    // requests cannot both pass them.
+    if (event.type === "game.start" && state.status !== "scheduled") {
+      throw new ConflictException(
+        `game already started; it is ${state.status}`,
+      );
+    }
+    if (isTerminal(state.status) && movesProjection(event)) {
+      throw new ConflictException(`game is already ${state.status}`);
+    }
+
     if (event.type === "game.end") {
       const payload = event.payload as { reason: unknown; finalScore?: unknown };
       this.checkFinish(state, endReason(payload.reason), payload.finalScore, false, rulesFor(events));
