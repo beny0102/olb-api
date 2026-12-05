@@ -963,6 +963,28 @@ export class AdminService {
       }
       const current = await league.getGame(id);
       if (!current) throw new NotFoundException(`game ${id} not found`);
+      if (current.seasonId === null) {
+        throw new ForbiddenException("game has no league scope");
+      }
+      const currentSeason = await league.getSeason(current.seasonId);
+      if (!currentSeason) {
+        throw new NotFoundException(`season ${current.seasonId} not found`);
+      }
+      // Re-authorise against the locked row. A PATCH may have moved the game to
+      // another season or competition after the outer check read it.
+      const currentPrivileged =
+        this.access.isOrgAdmin(auth, currentSeason.organizationId) ||
+        (current.competitionId !== null &&
+          this.access.isCompetitionAdmin(auth, current.competitionId));
+      if (!currentPrivileged) {
+        this.access.assertGameReschedule(auth, currentSeason, current);
+        const allowed = new Set(["scheduledStart", "venue"]);
+        if (Object.keys(input).some((key) => !allowed.has(key))) {
+          throw new ForbiddenException(
+            "team admins may only change scheduledStart and venue",
+          );
+        }
+      }
 
       const seasonId = valueOr(patchNullableUuid(input, "seasonId"), current.seasonId);
       const competitionId = valueOr(
@@ -1024,7 +1046,7 @@ export class AdminService {
           throw new NotFoundException(`team season ${awayTeamSeasonId} not found`);
         }
 
-        if (targetSeason.organizationId !== season.organizationId) {
+        if (targetSeason.organizationId !== currentSeason.organizationId) {
           throw new BadRequestException("seasonId must belong to the game's organization");
         }
         if (competition.seasonId !== targetSeason.id) {
@@ -1082,7 +1104,7 @@ export class AdminService {
     const season = await this.requireSeason(game.seasonId);
     this.access.assertGameManager(auth, season, game);
 
-    return this.league.transaction(async (league) => {
+    return this.league.transaction(async (league, context) => {
       // Locks the shared `games` row. A concurrent append takes the same lock:
       // either it commits first and this re-check sees the event, or this
       // delete commits first and the append finds no game. Neither order can
@@ -1092,6 +1114,16 @@ export class AdminService {
       }
       const current = await league.getGame(game.id);
       if (!current) throw new NotFoundException(`game ${id} not found`);
+      if (current.seasonId === null) {
+        throw new ForbiddenException("game has no league scope");
+      }
+      const currentSeason = await league.getSeason(current.seasonId);
+      if (!currentSeason) {
+        throw new NotFoundException(`season ${current.seasonId} not found`);
+      }
+      // Re-authorise against the locked row; authorization must not depend on
+      // a season or competition that a concurrent edit may have changed.
+      this.access.assertGameManager(auth, currentSeason, current);
 
       if (await this.gameHasEvents(id, current.lastSeq)) {
         throw new ConflictException("game has events and cannot be deleted");
@@ -1109,6 +1141,17 @@ export class AdminService {
       // already cascades to events and summaries on the same client. The
       // memory store keeps two maps and needs its own removal.
       if (!this.pool) await this.events.deleteGame(game.id);
+      await this.audit.record(
+        {
+          actorUserId: auth.user.id,
+          organizationId: currentSeason.organizationId,
+          action: "game.delete",
+          targetType: "game",
+          targetId: current.id,
+          metadata: { lastSeq: current.lastSeq },
+        },
+        context.audit ?? undefined,
+      );
       return { deleted: true as const };
     });
   }

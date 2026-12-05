@@ -44,6 +44,10 @@ export interface LeagueExportResult {
   bundle: LeagueBundle;
 }
 
+function countWrites(counts: LeagueImportResult["created"]): number {
+  return Object.values(counts).reduce((total, count) => total + count, 0);
+}
+
 function requireId(id: string | null | undefined, entity: string): string {
   if (typeof id !== "string" || id.length === 0) {
     throw new InternalServerErrorException(`${entity} is missing its id`);
@@ -238,7 +242,7 @@ export class TransferService {
       });
     }
 
-    const result = await this.league.transaction(async (store) => {
+    const result = await this.league.transaction(async (store, context) => {
       // One import at a time per organization: two concurrent imports cannot
       // both create the same new games, and each serialises its own row locks.
       await store.lockImportScope(organization.id);
@@ -254,17 +258,36 @@ export class TransferService {
         const current = await store.getGame(gameId);
         if (current && current.lastSeq >= 0) lockedGames.add(gameId);
       }
-      return runLeagueImport({
+      const imported = await runLeagueImport({
         store,
         bundle,
         organizationId: organization.id,
         dryRun: false,
         gamesWithEvents: lockedGames,
       });
+      if (imported.conflicts.length > 0) {
+        // Throw inside the transaction so a rejected import rolls back instead
+        // of committing an empty unit of work.
+        throw this.conflictError(imported.conflicts);
+      }
+      await this.audit.record(
+        {
+          actorUserId: auth.user.id,
+          organizationId: organization.id,
+          action: "league.import",
+          targetType: "organization",
+          targetId: organization.id,
+          metadata: {
+            created: countWrites(imported.created),
+            updated: countWrites(imported.updated),
+            unchanged: countWrites(imported.unchanged),
+            warnings: imported.warnings.length,
+          },
+        },
+        context.audit ?? undefined,
+      );
+      return imported;
     });
-    if (result.conflicts.length > 0) {
-      throw this.conflictError(result.conflicts);
-    }
     return result;
   }
 

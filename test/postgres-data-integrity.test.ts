@@ -1,11 +1,12 @@
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AuditLog } from "../src/audit/audit-log.service.js";
+import { PostgresAuditStore } from "../src/audit/audit.store.js";
 import { PostgresAuthStore } from "../src/auth/postgres-auth.store.js";
 import { PostgresLeagueStore } from "../src/store/postgres-league.store.js";
 import { PostgresEventStore } from "../src/store/postgres.store.js";
 import { runMigrations } from "../src/store/migrations.js";
-import { purgeRedactedEvents } from "../src/scripts/purge-redacted-events.js";
+import { purgeRedactedEvents, normalizePurgeActor } from "../src/scripts/purge-redacted-events.js";
 import { uuidv7 } from "../src/domain/uuid7.js";
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
@@ -139,6 +140,84 @@ describe.skipIf(!databaseUrl)("phase 4A data integrity (postgres)", () => {
       [auditId],
     );
     expect(rows[0]?.action).toBe("event.purge");
+  });
+
+  it("keeps audit rows when their actor and organization are deleted", async () => {
+    const auth = new PostgresAuthStore(pool);
+    const league = new PostgresLeagueStore(pool);
+    const organization = await league.upsertOrganization({
+      id: uuidv7(),
+      name: "Audit Subject",
+      slug: `audit-subject-${process.pid}`,
+      createdAt: new Date().toISOString(),
+    });
+    const userId = uuidv7();
+    await pool.query(
+      `INSERT INTO users (id, email, name, password_hash, status, created_at)
+       VALUES ($1, $2, 'Audit Actor', 'x', 'active', now())`,
+      [userId, `audit-${userId}@example.test`],
+    );
+    const auditId = uuidv7();
+    await pool.query(
+      `INSERT INTO audit_log
+         (id, occurred_at, actor_user_id, organization_id, action, target_type, target_id)
+       VALUES ($1, now(), $2, $3, 'player.delete', 'player', $4)`,
+      [auditId, userId, organization.id, uuidv7()],
+    );
+
+    expect(await auth.deleteUser(userId)).toBe(true);
+    await league.deleteOrganization(organization.id);
+
+    const { rows } = await pool.query<{
+      actor_user_id: string | null;
+      organization_id: string | null;
+    }>(
+      `SELECT actor_user_id, organization_id FROM audit_log WHERE id = $1`,
+      [auditId],
+    );
+    expect(rows[0]).toEqual({
+      actor_user_id: userId,
+      organization_id: organization.id,
+    });
+  });
+
+  it("stores a normalized audit target type", async () => {
+    const audit = new AuditLog(new PostgresAuditStore(pool));
+    const entry = await audit.record({
+      actorUserId: null,
+      organizationId: null,
+      action: "event.purge",
+      targetType: "  game  ",
+      targetId: uuidv7(),
+      metadata: {},
+    });
+    expect(entry.targetType).toBe("game");
+  });
+
+  it("updates public user fields without overwriting the password hash", async () => {
+    const auth = new PostgresAuthStore(pool);
+    const user = await auth.createUser({
+      id: uuidv7(),
+      email: `public-fields-${uuidv7()}@example.test`,
+      name: "Original",
+      passwordHash: "scrypt$original",
+      status: "active",
+      createdAt: new Date().toISOString(),
+    });
+
+    const updated = await auth.updateUser({
+      id: user.id,
+      email: user.email,
+      name: "Renamed",
+      status: "active",
+      createdAt: user.createdAt,
+    });
+    expect(updated).toMatchObject({ name: "Renamed" });
+    expect(updated?.passwordHash).toBe("scrypt$original");
+
+    const locked = await auth.lockUser(user.id);
+    expect(locked?.name).toBe("Renamed");
+    expect(locked?.passwordHash).toBe("scrypt$original");
   });
 
   it("allows updates and deletes only inside a transaction that opts in", async () => {
@@ -426,6 +505,42 @@ describe.skipIf(!databaseUrl)("phase 4A data integrity (postgres)", () => {
     expect(row).toMatchObject({ namePublic: true, displayName: "Ana Prueba" });
   });
 
+  it("rolls the password hash back with its session revocation", async () => {
+    const auth = new PostgresAuthStore(pool);
+    const user = await auth.createUser({
+      id: uuidv7(),
+      email: `password-tx-${uuidv7()}@example.test`,
+      name: "Password Tx",
+      passwordHash: "scrypt$old",
+      status: "active",
+      createdAt: new Date().toISOString(),
+    });
+    const tokenHash = `token-${uuidv7()}`;
+    await auth.createSession({
+      id: uuidv7(),
+      userId: user.id,
+      tokenHash,
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      revokedAt: null,
+    });
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const tx = new PostgresAuthStore(client);
+      await tx.setPasswordHash(user.id, "scrypt$new");
+      await tx.revokeSessionsByUser(user.id);
+      await client.query("ROLLBACK");
+    } finally {
+      client.release();
+    }
+
+    const stored = await auth.lockUser(user.id);
+    expect(stored?.passwordHash).toBe("scrypt$old");
+    expect((await auth.getSessionByTokenHash(tokenHash))?.revokedAt).toBeNull();
+  });
+
   it("physically purges redacted fields inside the append-only guard", async () => {
     const gameId = await createGame();
     const body = eventBody(gameId, 0);
@@ -493,6 +608,57 @@ describe.skipIf(!databaseUrl)("phase 4A data integrity (postgres)", () => {
       [gameId],
     );
     expect(auditAgain.rows[0]?.count).toBe(1);
+  });
+
+  it("validates purge operator labels and resolves organization through the season", async () => {
+    expect(() => normalizePurgeActor("bad actor!")).toThrow(/actor/i);
+    expect(normalizePurgeActor("  ops.team  ")).toBe("ops.team");
+
+    const league = new PostgresLeagueStore(pool);
+    const organizationId = await createOrganization();
+    const season = await league.upsertSeason({
+      id: uuidv7(),
+      organizationId,
+      name: "Purge Season",
+      year: 2026,
+      status: "active",
+      startsOn: null,
+      endsOn: null,
+    });
+    const competition = await league.upsertCompetition({
+      id: uuidv7(),
+      seasonId: season.id,
+      parentId: null,
+      name: "Purge Cup",
+      kind: "league",
+      level: 1,
+      sortOrder: 1,
+    });
+    const gameId = await createGame();
+    await pool.query(
+      `UPDATE games SET season_id = $2, competition_id = $3 WHERE id = $1`,
+      [gameId, season.id, competition.id],
+    );
+    const body = eventBody(gameId, 0);
+    await insertEvent(gameId, body);
+    await pool.query(
+      `INSERT INTO event_redactions (event_id, game_id, field_path, reason, created_at)
+       VALUES ($1, $2, 'note.text', 'legal request', now())`,
+      [body.id, gameId],
+    );
+
+    await purgeRedactedEvents(pool, {
+      dryRun: false,
+      confirm: true,
+      actor: "operator",
+      gameId,
+    });
+    const audit = await pool.query<{ organization_id: string | null }>(
+      `SELECT organization_id FROM audit_log
+        WHERE action = 'event.purge' AND target_id = $1`,
+      [gameId],
+    );
+    expect(audit.rows[0]?.organization_id).toBe(organizationId);
   });
 
   it("filters free-text search in SQL, including array paths and redactions", async () => {

@@ -3,6 +3,7 @@ import { Test } from "@nestjs/testing";
 import { Pool } from "pg";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { uuidv7 } from "../src/domain/uuid7.js";
 import { AppModule } from "../src/app.module.js";
 import { GameNotFoundFilter } from "../src/filters/game-not-found.filter.js";
 import {
@@ -204,6 +205,87 @@ describe.skipIf(!enabled)("service concurrency on Postgres", () => {
       .send({ ...target, venue: "Parque Nuevo" })
       .expect(200);
     expect(rescheduled.body).toMatchObject({ venue: "Parque Nuevo" });
+  });
+
+  it("records a game deletion in the audit log", async () => {
+    const gameId = await createCatalogGame();
+    await send("delete", `/admin/games/${gameId}`).expect(200);
+
+    const { rows } = await pool.query<{
+      action: string;
+      organization_id: string;
+      target_type: string;
+      metadata: { lastSeq: number };
+    }>(
+      `SELECT action, organization_id, target_type, metadata
+         FROM audit_log
+        WHERE target_id = $1 AND action = 'game.delete'`,
+      [gameId],
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      organization_id: expect.any(String),
+      target_type: "game",
+      metadata: { lastSeq: -1 },
+    });
+  });
+
+  it("answers 409 when two finishes disagree because one append won", async () => {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const gameId = await createStandaloneGame();
+      await send("post", `/games/${gameId}/start`).send({}).expect(201);
+
+      const [first, second] = await Promise.all([
+        send("post", `/games/${gameId}/finish`)
+          .send({ reason: "forfeit", finalScore: { home: 1, away: 0 } })
+          .then((response) => response),
+        send("post", `/games/${gameId}/finish`)
+          .send({ reason: "forfeit", finalScore: { home: 0, away: 1 } })
+          .then((response) => response),
+      ]);
+
+      expect([first.status, second.status].sort()).toEqual([201, 409]);
+      const loser = first.status === 409 ? first : second;
+      expect(loser.body.message).toMatch(/final score|already forfeit/i);
+    }
+  });
+
+  it("keeps a concurrent password reset valid while an edit runs", async () => {
+    const email = `concurrent-${uuidv7()}@example.test`;
+    const originalPassword = "original-password-1";
+    const nextPassword = "replacement-password-2";
+    const created = await send("post", "/admin/users")
+      .send({
+        email,
+        name: "Before Edit",
+        password: originalPassword,
+        memberships: [
+          {
+            scopeType: "team_season",
+            scopeId: SEED_TEAM_SEASON_IDS[0],
+            role: "team_admin",
+          },
+        ],
+      })
+      .expect(201);
+    const userId = created.body.user.id as string;
+
+    const [edited, changed] = await Promise.all([
+      send("patch", `/admin/users/${userId}`).send({ name: "After Edit" }),
+      send("post", `/admin/users/${userId}/password`).send({
+        password: nextPassword,
+      }),
+    ]);
+    expect(edited.status).toBe(200);
+    expect(changed.status).toBe(200);
+
+    await expect(login(app, email, originalPassword)).rejects.toThrow();
+    const tokenAfterReset = await login(app, email, nextPassword);
+    const me = await request(app.getHttpServer())
+      .get("/auth/me")
+      .set("authorization", `Bearer ${tokenAfterReset}`)
+      .expect(200);
+    expect(me.body.user.name).toBe("After Edit");
   });
 
   it("never asks for a second connection while a transaction client is held", async () => {

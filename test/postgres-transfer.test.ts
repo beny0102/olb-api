@@ -152,6 +152,26 @@ describe.skipIf(!enabled)("Postgres league transfer", () => {
       conflicts: [],
     });
 
+    const importedAudit = await targetPool.query<{
+      target_type: string;
+      metadata: { created: number; unchanged: number; warnings: number };
+    }>(
+      `SELECT target_type, metadata
+         FROM audit_log
+        WHERE target_id = $1 AND action = 'league.import'
+        ORDER BY occurred_at DESC
+        LIMIT 1`,
+      [TARGET_ORGANIZATION_ID],
+    );
+    expect(importedAudit.rows[0]).toMatchObject({
+      target_type: "organization",
+      metadata: {
+        created: 161,
+        unchanged: 0,
+        warnings: expect.any(Number),
+      },
+    });
+
     const seasons = await targetLeague.listSeasons(TARGET_ORGANIZATION_ID);
     expect(seasons).toHaveLength(1);
     expect(await targetLeague.listTeamsByOrganization(TARGET_ORGANIZATION_ID)).toHaveLength(4);
@@ -201,6 +221,9 @@ describe.skipIf(!enabled)("Postgres league transfer", () => {
 
   it("sees a score committed while the import waits for the game lock", async () => {
     const game = bundle.games[0]!;
+    const before = await targetPool.query<{ count: string }>(
+      `SELECT count(*)::text AS count FROM audit_log WHERE action = 'league.import'`,
+    );
     const client = await targetPool.connect();
     let committed = false;
     try {
@@ -252,6 +275,10 @@ describe.skipIf(!enabled)("Postgres league transfer", () => {
         [game.id],
       );
       expect(events.rows[0].count).toBe(1);
+      const after = await targetPool.query<{ count: string }>(
+        `SELECT count(*)::text AS count FROM audit_log WHERE action = 'league.import'`,
+      );
+      expect(after.rows[0]?.count).toBe(before.rows[0]?.count);
     } finally {
       if (!committed) await client.query("ROLLBACK").catch(() => undefined);
       client.release();

@@ -13,6 +13,8 @@ export const AUDIT_ACTIONS = [
   "event.purge",
   "event.redact",
   "export.identified",
+  "game.delete",
+  "league.import",
   "search.free_text",
   "guardian.erase",
   "player.delete",

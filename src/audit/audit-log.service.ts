@@ -50,7 +50,8 @@ export class AuditLog {
         throw new Error(`${field} must be a lowercase UUIDv7`);
       }
     }
-    if (input.targetType.trim() === "" || input.targetType.length > 64) {
+    const targetType = input.targetType.trim();
+    if (targetType === "" || targetType.length > 64) {
       throw new Error("targetType must be a non-empty string of at most 64 characters");
     }
     if (input.targetId !== null && input.targetId.length > 200) {
@@ -68,7 +69,7 @@ export class AuditLog {
       actorUserId: input.actorUserId,
       organizationId: input.organizationId,
       action: input.action,
-      targetType: input.targetType,
+      targetType,
       targetId: input.targetId,
       metadata: sanitizeMetadata(input.metadata),
     };
