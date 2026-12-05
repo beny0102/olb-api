@@ -258,7 +258,7 @@ describe.skipIf(!enabled)("Postgres league transfer", () => {
 
       const response = await importing;
       expect(response.status).toBe(409);
-      expect(response.body.code).toBe("import_conflicts");
+      expect(response.body.code).toBe("import_conflict");
       expect(response.body.conflicts[0]).toMatchObject({
         entity: "game",
         id: game.id,

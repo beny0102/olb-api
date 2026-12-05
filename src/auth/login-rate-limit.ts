@@ -6,6 +6,7 @@ import {
   type OnModuleDestroy,
 } from "@nestjs/common";
 import { createHash } from "node:crypto";
+import { apiError } from "../errors/api-error.js";
 import { createClient, type RedisClientType } from "redis";
 
 export const LOGIN_RATE_LIMITER = Symbol("LOGIN_RATE_LIMITER");
@@ -63,14 +64,9 @@ function digest(value: string): string {
 }
 
 function tooMany(retryAfterMs: number): HttpException {
-  return new HttpException(
-    {
-      statusCode: 429,
-      message: "too many login attempts",
-      retryAfterSeconds: Math.max(1, Math.ceil(retryAfterMs / 1000)),
-    },
-    429,
-  );
+  return apiError(429, "rate_limited", "too many login attempts", {
+    retryAfterSeconds: Math.max(1, Math.ceil(retryAfterMs / 1000)),
+  });
 }
 
 /**

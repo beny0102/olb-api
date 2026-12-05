@@ -11,6 +11,7 @@ import {
   UnauthorizedException,
 } from "@nestjs/common";
 import type pg from "pg";
+import { apiError } from "../errors/api-error.js";
 import {
   AUTH_STORE,
   DuplicateAuthRecordError,
@@ -116,7 +117,7 @@ export class SetupService {
         );
         acquired = rows[0]?.locked === true;
         if (!acquired && Date.now() >= deadline) {
-          throw new ServiceUnavailableException("setup temporarily unavailable");
+          throw apiError(503, "setup_unavailable", "setup temporarily unavailable");
         }
         if (!acquired) {
           await new Promise((resolve) => setTimeout(resolve, SETUP_LOCK_RETRY_MS));
@@ -253,13 +254,10 @@ export class SetupService {
       await this.limiter.recordFailure(clientIp, "setup");
     } catch (error) {
       if (error instanceof HttpException && error.getStatus() === HttpStatus.TOO_MANY_REQUESTS) {
-        throw new HttpException(
-          "too many setup attempts",
-          HttpStatus.TOO_MANY_REQUESTS,
-        );
+        throw apiError(429, "rate_limited", "too many setup attempts");
       }
       if (error instanceof ServiceUnavailableException) {
-        throw new ServiceUnavailableException("setup temporarily unavailable");
+        throw apiError(503, "setup_unavailable", "setup temporarily unavailable");
       }
       throw error;
     }

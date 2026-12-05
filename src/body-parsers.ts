@@ -47,18 +47,39 @@ function guardImport(auth: AuthService) {
       request.ip ?? request.socket.remoteAddress ?? undefined,
     );
     if (importRateLimited(clientIp)) {
-      response.status(429).json({ statusCode: 429, message: "too many import attempts" });
+      response
+        .status(429)
+        .json({
+          statusCode: 429,
+          code: "rate_limited",
+          message: "too many import attempts",
+          error: "Too Many Requests",
+        });
       return;
     }
     const match = /^Bearer\s+(.+)$/i.exec(request.headers.authorization?.trim() ?? "");
     const token = match?.[1]?.trim() || null;
     if (token === null) {
-      response.status(401).json({ statusCode: 401, message: "bearer token required" });
+      response
+        .status(401)
+        .json({
+          statusCode: 401,
+          code: "unauthorized",
+          message: "bearer token required",
+          error: "Unauthorized",
+        });
       return;
     }
     const context = await auth.authenticate(token);
     if (context === null) {
-      response.status(401).json({ statusCode: 401, message: "invalid or expired token" });
+      response
+        .status(401)
+        .json({
+          statusCode: 401,
+          code: "unauthorized",
+          message: "invalid or expired token",
+          error: "Unauthorized",
+        });
       return;
     }
     (request as AuthenticatedRequest).auth = context;

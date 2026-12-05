@@ -278,6 +278,7 @@ describe("auth login", () => {
     const blocked = await login(email, "wrong-password").expect(429);
     expect(blocked.body).toMatchObject({
       statusCode: 429,
+      code: "rate_limited",
       message: "too many login attempts",
     });
     expect(blocked.body.retryAfterSeconds).toBeGreaterThan(0);

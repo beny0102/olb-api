@@ -22,7 +22,7 @@ import { PostgresAuthStore } from "./auth/postgres-auth.store.js";
 import { ScopesService } from "./auth/scopes.js";
 import { APP_CONFIG, getConfig, type AppConfig } from "./config/config.js";
 import { HealthController } from "./health.controller.js";
-import { DatabaseErrorFilter } from "./filters/database-error.filter.js";
+import { ApiExceptionFilter } from "./filters/api-exception.filter.js";
 import { ReadinessService } from "./health/readiness.service.js";
 import { GameAccessService } from "./games/game-access.service.js";
 import { GamesController } from "./games/games.controller.js";
@@ -90,7 +90,7 @@ import { RequestLoggingInterceptor } from "./observability/request-logging.inter
       provide: APP_INTERCEPTOR,
       useClass: RequestLoggingInterceptor,
     },
-    { provide: APP_FILTER, useClass: DatabaseErrorFilter },
+    { provide: APP_FILTER, useClass: ApiExceptionFilter },
     MetricsService,
     GamesService,
     ReadinessService,

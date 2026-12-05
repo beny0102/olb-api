@@ -17,6 +17,7 @@ export class SsePerIpLimitException extends HttpException {
     super(
       {
         statusCode: HttpStatus.TOO_MANY_REQUESTS,
+        code: "rate_limited",
         message: "SSE connection limit reached for this address; use polling",
         error: "Too Many Requests",
       },

@@ -203,7 +203,10 @@ describe("legacy game writes require auth and scopes", () => {
       createdAt: "2026-01-01T00:00:00.000Z",
     });
 
-    await post(`/games/${legacyId}/start`, tiburonesToken).send({}).expect(403);
+    const denied = await post(`/games/${legacyId}/start`, tiburonesToken)
+      .send({})
+      .expect(403);
+    expect(denied.body.code).toBe("legacy_game_unclaimed");
     await post(`/games/${legacyId}/start`, adminToken).send({}).expect(403);
   });
 });

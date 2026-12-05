@@ -428,7 +428,7 @@ describe("league import", () => {
       .send(bundle)
       .expect(409);
 
-    expect(response.body.code).toBe("import_conflicts");
+    expect(response.body.code).toBe("import_conflict");
     expect(response.body.conflicts[0]).toMatchObject({ entity: "team" });
     expect(await draft.league.listSeasons(TARGET_ORGANIZATION_ID)).toHaveLength(0);
   });
@@ -457,7 +457,7 @@ describe("league import", () => {
       .send(bundle)
       .expect(409);
 
-    expect(response.body.code).toBe("import_conflicts");
+    expect(response.body.code).toBe("import_conflict");
     expect(response.body.conflicts[0]).toMatchObject({ entity: "season" });
     expect(await draft.league.listTeamsByOrganization(TARGET_ORGANIZATION_ID)).toHaveLength(0);
   });

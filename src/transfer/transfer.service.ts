@@ -294,7 +294,7 @@ export class TransferService {
   private conflictError(conflicts: LeagueImportConflict[]): ConflictException {
     return new ConflictException({
       statusCode: 409,
-      code: "import_conflicts",
+      code: "import_conflict",
       message: "import conflicts",
       conflicts,
     });

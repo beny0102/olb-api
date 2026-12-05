@@ -1,11 +1,9 @@
 import {
   BadRequestException,
-  ConflictException,
   Inject,
   Injectable,
   NotFoundException,
   Optional,
-  PayloadTooLargeException,
 } from "@nestjs/common";
 import { parseAnyEvent } from "@olb/contract";
 import {
@@ -24,6 +22,7 @@ import {
 import type { Event } from "@olb/contract/types";
 import { filter, interval, map, merge, of, type Observable } from "rxjs";
 import type { AuthContext } from "../auth/auth.service.js";
+import { apiError, type ApiErrorCode } from "../errors/api-error.js";
 import { APP_CONFIG, getConfig, type AppConfig } from "../config/config.js";
 import { MetricsService } from "../observability/metrics.service.js";
 import { PrivacyService } from "../privacy/privacy.service.js";
@@ -190,10 +189,15 @@ export const MAX_EVENT_LIMIT = 10_000;
 function assertEventBodySize(body: unknown): void {
   const size = Buffer.byteLength(JSON.stringify(body) ?? "", "utf8");
   if (size > MAX_EVENT_BODY_BYTES) {
-    throw new PayloadTooLargeException(
-      `event body exceeds ${MAX_EVENT_BODY_BYTES} bytes`,
-    );
+    throw apiError(413, "payload_too_large", `event body exceeds ${MAX_EVENT_BODY_BYTES} bytes`);
   }
+}
+
+function validationCode(type: string): ApiErrorCode {
+  if (type === "inning.end") return "inning_end_inconsistent";
+  if (type === "game.end") return "game_end_score_mismatch";
+  if (type === "game.resume") return "resume_not_suspended";
+  return "bad_request";
 }
 
 @Injectable()
@@ -256,7 +260,7 @@ export class GamesService {
     await this.store.append(id, (seq) => {
       // The sequence number is assigned inside the store's critical section,
       // so this check cannot race a second `start` into the log.
-      if (seq > 0) throw new ConflictException("game already has events");
+      if (seq > 0) throw apiError(409, "game_already_started", "game already has events");
       return this.buildEvent(id, seq, {
         type: "game.start",
         source: "human",
@@ -274,7 +278,7 @@ export class GamesService {
     const events = await this.listEvents(id, 0);
     const state = foldGame(events);
     if (state.status === "final" || state.status === "forfeit") {
-      throw new ConflictException(`game is already ${state.status}`);
+      throw apiError(409, "game_terminal", `game is already ${state.status}`);
     }
 
     const input = assertObject(body ?? {});
@@ -416,7 +420,7 @@ export class GamesService {
       const existing = await this.store.findEventById(input.id);
       if (existing) {
         if (existing.gameId === id) return existing;
-        throw new ConflictException("event id belongs to another game");
+        throw apiError(409, "event_id_conflict", "event id belongs to another game");
       }
     }
 
@@ -478,6 +482,7 @@ export class GamesService {
         (event) => event.id === input.revisionOf,
         `revisionOf event ${input.revisionOf}`,
         input.revisionOf,
+        "event_id_conflict",
       );
     }
 
@@ -497,9 +502,11 @@ export class GamesService {
         (event) => event.id === targetId,
         `amendment target event ${targetId}`,
         targetId,
+        "amendment_target_other_game",
+        "amendment_target_invalid",
       );
       if (target.type === "amendment") {
-        throw new BadRequestException("an amendment cannot target another amendment");
+        throw apiError(400, "amendment_target_invalid", "an amendment cannot target another amendment");
       }
       return {
         ...input,
@@ -514,10 +521,13 @@ export class GamesService {
             events,
             (event) => event.seq === targetSeq,
             `amendment targetSeq ${targetSeq}`,
+            undefined,
+            "amendment_target_other_game",
+            "amendment_target_invalid",
           )
         : null;
     if (target !== null && target.type === "amendment") {
-      throw new BadRequestException("an amendment cannot target another amendment");
+      throw apiError(400, "amendment_target_invalid", "an amendment cannot target another amendment");
     }
     return input;
   }
@@ -533,6 +543,8 @@ export class GamesService {
     matches: (event: StoredEvent) => boolean,
     label: string,
     lookupId?: string,
+    foreignCode: ApiErrorCode = "conflict",
+    missingCode: ApiErrorCode = "bad_request",
   ): Promise<StoredEvent> {
     const target = events.find(matches);
     if (target !== undefined) return target;
@@ -540,10 +552,10 @@ export class GamesService {
     if (lookupId !== undefined) {
       const elsewhere = await this.store.findEventById(lookupId);
       if (elsewhere !== null && elsewhere.gameId !== gameId) {
-        throw new ConflictException(`${label} belongs to another game`);
+        throw apiError(409, foreignCode, `${label} belongs to another game`);
       }
     }
-    throw new BadRequestException(`${label} not found in this game`);
+    throw apiError(400, missingCode, `${label} not found in this game`);
   }
 
   /**
@@ -605,8 +617,8 @@ export class GamesService {
       (official.home !== folded.home || official.away !== folded.away);
     if (mismatch) {
       throw mismatchIsConflict
-        ? new ConflictException("finalScore does not match the folded score")
-        : new BadRequestException("finalScore does not match the folded score");
+        ? apiError(409, "game_finish_conflict", "finalScore does not match the folded score")
+        : apiError(400, "game_end_score_mismatch", "finalScore does not match the folded score");
     }
 
     if (reason === "completed" || reason === "shortened") {
@@ -632,12 +644,10 @@ export class GamesService {
     // itself. These checks run inside the append lock, so two concurrent
     // requests cannot both pass them.
     if (event.type === "game.start" && state.status !== "scheduled") {
-      throw new ConflictException(
-        `game already started; it is ${state.status}`,
-      );
+      throw apiError(409, "game_already_started", `game already started; it is ${state.status}`);
     }
     if (isTerminal(state.status) && movesProjection(event)) {
-      throw new ConflictException(`game is already ${state.status}`);
+      throw apiError(409, "game_terminal", `game is already ${state.status}`);
     }
 
     if (event.type === "game.end") {
@@ -651,7 +661,9 @@ export class GamesService {
       );
     }
     const result = validateEvent(state, event as Event);
-    if (!result.ok) throw new BadRequestException(result.errors.join(" "));
+    if (!result.ok) {
+      throw apiError(400, validationCode(event.type), result.errors.join(" "));
+    }
   }
 
   /**

@@ -107,7 +107,8 @@ describe("game lifecycle", () => {
     expect(started.body.state).toMatchObject({ status: "live", inning: 1, half: "top" });
     expect(started.body.lastSeq).toBe(0);
 
-    await post(`/games/${gameId}/start`).send({}).expect(409);
+    const secondStart = await post(`/games/${gameId}/start`).send({}).expect(409);
+    expect(secondStart.body.code).toBe("game_already_started");
   });
 
   it("returns 404 when starting, finishing or reading the box score of an unknown game", async () => {
@@ -132,9 +133,10 @@ describe("game lifecycle", () => {
       .get(`/games/${gameId}/events`)
       .expect(200);
 
-    await post(`/games/${gameId}/finish`)
+    const mismatch = await post(`/games/${gameId}/finish`)
       .send({ reason: "completed", finalScore: { home: 0, away: 3 } })
       .expect(409);
+    expect(mismatch.body.code).toBe("game_finish_conflict");
 
     const after = await request(app.getHttpServer()).get(`/games/${gameId}/events`).expect(200);
     expect(after.body).toHaveLength(before.body.length);
@@ -160,9 +162,10 @@ describe("game lifecycle", () => {
     });
     expect(box.body.away.linescore).toEqual([2, 0, 0, 0, 0, 0, 0, 0, 0]);
 
-    await post(`/games/${gameId}/finish`)
+    const secondFinish = await post(`/games/${gameId}/finish`)
       .send({ reason: "completed" })
       .expect(409);
+    expect(secondFinish.body.code).toBe("game_terminal");
   });
 
   it("uses the folded score when finalScore is omitted and accepts an explicit match", async () => {
@@ -261,9 +264,10 @@ describe("game lifecycle", () => {
 
     await advanceTo(gameId, 6, "top");
 
-    await post(`/games/${gameId}/events`)
+    const scoreMismatch = await post(`/games/${gameId}/events`)
       .send(endEvent("shortened", { home: 1, away: 0 }))
       .expect(400);
+    expect(scoreMismatch.body.code).toBe("game_end_score_mismatch");
 
     // A shortened tie is not final unless the rules allow ties.
     await post(`/games/${gameId}/events`)
@@ -292,6 +296,7 @@ describe("game lifecycle", () => {
       .send(inningEnd(1, "top", 0))
       .expect(400);
     expect(rejected.body.message).toMatch(/runsScored says 0/);
+    expect(rejected.body.code).toBe("inning_end_inconsistent");
 
     await append(gameId, inningEnd(1, "top", 1));
     const state = await request(app.getHttpServer()).get(`/games/${gameId}/state`).expect(200);
@@ -311,6 +316,7 @@ describe("game lifecycle", () => {
       })
       .expect(400);
     expect(rejected.body.message).toMatch(/only valid from suspended/);
+    expect(rejected.body.code).toBe("resume_not_suspended");
   });
 
   it("reads regulation from the rules stored in the log", async () => {

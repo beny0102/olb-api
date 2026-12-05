@@ -1,4 +1,4 @@
-import { ServiceUnavailableException } from "@nestjs/common";
+import { HttpException } from "@nestjs/common";
 import type { Pool } from "pg";
 import { describe, expect, it, vi } from "vitest";
 import type { AuthStore } from "../src/auth/auth.store.js";
@@ -42,9 +42,12 @@ describe("setup advisory lock", () => {
     );
 
     const started = performance.now();
-    await expect(service.setup({}, "127.0.0.1")).rejects.toBeInstanceOf(
-      ServiceUnavailableException,
-    );
+    const error = await service.setup({}, "127.0.0.1").catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(HttpException);
+    expect((error as HttpException).getStatus()).toBe(503);
+    expect((error as HttpException).getResponse()).toMatchObject({
+      code: "setup_unavailable",
+    });
     const elapsed = performance.now() - started;
 
     expect(elapsed).toBeGreaterThanOrEqual(1_900);

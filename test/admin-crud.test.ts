@@ -24,8 +24,6 @@ import {
   seedTestAuth,
   TIBURONES_EMAIL,
   TIBURONES_PASSWORD,
-  VERIFIER_EMAIL,
-  VERIFIER_PASSWORD,
 } from "./support/auth.js";
 
 const SECOND_ORGANIZATION_ID = "0192f3d0-0000-7009-8000-000000000001";
@@ -81,12 +79,11 @@ beforeAll(async () => {
     createdAt: "2026-01-01T00:00:00.000Z",
   });
 
-  [adminToken, norteToken, tiburonesToken, verifierToken, noMemberToken] =
+  [adminToken, norteToken, tiburonesToken, noMemberToken] =
     await Promise.all([
       login(app, ADMIN_EMAIL, ADMIN_PASSWORD),
       login(app, NORTE_EMAIL, NORTE_PASSWORD),
       login(app, TIBURONES_EMAIL, TIBURONES_PASSWORD),
-      login(app, VERIFIER_EMAIL, VERIFIER_PASSWORD),
       login(app, NO_MEMBER_EMAIL, NO_MEMBER_PASSWORD),
     ]);
 });
@@ -684,10 +681,11 @@ describe("admin catalog CRUD", () => {
     });
     await post(`/games/${gameEventId}/start`, adminToken, {}).expect(201);
 
-    await patch(`/admin/games/${gameEventId}`, adminToken, {
+    const frozen = await patch(`/admin/games/${gameEventId}`, adminToken, {
       homeTeamSeasonId: SEED_TEAM_SEASON_IDS[1],
       awayTeamSeasonId: SEED_TEAM_SEASON_IDS[0],
     }).expect(409);
+    expect(frozen.body.code).toBe("game_identity_locked");
 
     const rescheduled = await patch(`/admin/games/${gameEventId}`, tiburonesToken, {
       venue: "Parque con Eventos",
@@ -703,7 +701,8 @@ describe("admin catalog CRUD", () => {
       `/admin/games/${"0192f3d0-0000-7000-8000-000000000200"}`,
       adminToken,
     ).expect(409);
-    await del(`/admin/games/${gameEventId}`, adminToken).expect(409);
+    const locked = await del(`/admin/games/${gameEventId}`, adminToken).expect(409);
+    expect(locked.body.code).toBe("game_has_events");
 
     const scheduled = await post("/admin/games", adminToken, {
       seasonId: SEED_SEASON_ID,

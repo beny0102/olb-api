@@ -1,12 +1,12 @@
 import {
   BadRequestException,
-  ConflictException,
   Inject,
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
 import type { AuthContext } from "../auth/auth.service.js";
 import { isUuidV7 } from "../domain/uuid7.js";
+import { apiError } from "../errors/api-error.js";
 import { GameNotFoundError } from "../store/errors.js";
 import {
   EVENT_STORE,
@@ -142,6 +142,6 @@ export class ProposalsService {
     // Another resolver won the race; its decision is the answer, exactly as
     // for a retry that arrives after the first one.
     if (current.status !== "open") return current;
-    throw new ConflictException("proposal changed while it was being resolved; retry");
+    throw apiError(409, "proposal_changed", "proposal changed while it was being resolved; retry");
   }
 }

@@ -540,6 +540,51 @@ JSON in `/score`. A device that cannot run that build must re-enter its drafts
 in `/score` or finish them on the old scorer before the cutover. New drafts live
 in `/score` on the web origin and move through its Export/Import controls.
 
+## Errors
+
+Every error response keeps the fields clients already read and adds a stable
+machine-readable `code`:
+
+```json
+{
+  "statusCode": 409,
+  "code": "game_already_started",
+  "message": "game already started; it is live",
+  "error": "Conflict"
+}
+```
+
+`statusCode`, `message` and `error` keep their previous shapes. `message` is
+human-facing and may change; switch on `code`. A throw site that does not pick a
+domain code gets the generic code for its status (`bad_request`, `unauthorized`,
+`forbidden`, `not_found`, `conflict`, `payload_too_large`, `rate_limited`,
+`internal_error`, `service_unavailable`).
+
+| HTTP | `code` | Meaning |
+| --- | --- | --- |
+| 409 | `event_id_conflict` | the event `id` already belongs to another game |
+| 409 | `game_already_started` | a second start, or a start when the log already has events |
+| 409 | `game_terminal` | a state-changing event after `final` or `forfeit` |
+| 409 | `game_finish_conflict` | `/finish` score disagrees with the folded score |
+| 400 | `game_end_score_mismatch` | an explicit `game.end.finalScore` disagrees with the fold |
+| 409 | `proposal_changed` | the proposal changed while it was being resolved; retry |
+| 403 | `legacy_game_unclaimed` | a write to a legacy game with no organization |
+| 409 | `game_identity_locked` | teams, season or competition changed after events exist |
+| 409 | `game_has_events` | deleting a game whose log has events |
+| 409 | `import_conflict` | a bundle import clashes with existing records |
+| 400 | `amendment_target_invalid` | an amendment targets a missing event or another amendment |
+| 409 | `amendment_target_other_game` | an amendment targets an event in another game |
+| 400 | `inning_end_inconsistent` | `inning.end` disagrees with the folded half inning |
+| 400 | `resume_not_suspended` | `game.resume` from a game that is not suspended |
+| 429 | `rate_limited` | login, setup, import or SSE limit reached |
+| 413 | `payload_too_large` | request body exceeds the configured limit |
+| 503 | `setup_unavailable` | setup lock could not be acquired in time |
+| 409 | `unique_violation` | a database unique constraint rejected the write |
+| 409 | `in_use` | a database foreign key still references the record |
+| 400 | `invalid_slug` | an organization, team or export slug is not kebab-case |
+| 404 | `game_not_found` | the game id is unknown |
+| 409 | `organization_mismatch` | an import bundle belongs to another organization |
+
 ## Endpoints
 
 | Method | Path | Purpose |

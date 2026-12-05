@@ -8,6 +8,7 @@ export class GameNotFoundFilter implements ExceptionFilter<GameNotFoundError> {
     const response = host.switchToHttp().getResponse<Response>();
     response.status(404).json({
       statusCode: 404,
+      code: "game_not_found",
       error: "Not Found",
       message: exception.message,
     });

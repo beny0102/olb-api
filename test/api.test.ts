@@ -637,6 +637,7 @@ describe("olb-api", () => {
     };
     const missing = await post(`/games/${gameId}/events`).send(amendment).expect(400);
     expect(missing.body.message).toBe("amendment targetSeq 99 not found in this game");
+    expect(missing.body.code).toBe("amendment_target_invalid");
 
     const foreign = await post(`/games/${gameId}/events`)
       .send({
@@ -647,6 +648,7 @@ describe("olb-api", () => {
     expect(foreign.body.message).toBe(
       `amendment target event ${foreignId} belongs to another game`,
     );
+    expect(foreign.body.code).toBe("amendment_target_other_game");
 
     await post(`/games/${gameId}/events`)
       .send({
@@ -661,6 +663,7 @@ describe("olb-api", () => {
     };
     const nested = await post(`/games/${gameId}/events`).send(targetAmendment).expect(400);
     expect(nested.body.message).toBe("an amendment cannot target another amendment");
+    expect(nested.body.code).toBe("amendment_target_invalid");
 
     const revision = await post(`/games/${gameId}/events`)
       .send({
@@ -678,6 +681,22 @@ describe("olb-api", () => {
     expect(foreignRevision.body.message).toBe(
       `revisionOf event ${foreignId} belongs to another game`,
     );
+    expect(foreignRevision.body.code).toBe("event_id_conflict");
+  });
+
+  it("rejects an event id that belongs to another game", async () => {
+    const first = await createGame();
+    const second = await createGame();
+    const id = "0192f3b1-0000-7000-8000-0000000000ab";
+
+    await post(`/games/${first}/events`)
+      .send({ ...pitch("S"), id })
+      .expect(201);
+
+    const conflict = await post(`/games/${second}/events`)
+      .send({ ...pitch("S"), id })
+      .expect(409);
+    expect(conflict.body.code).toBe("event_id_conflict");
   });
 
   it("accepts 900 KB JSON and rejects bodies over 1 MB", async () => {
@@ -689,13 +708,14 @@ describe("olb-api", () => {
       })
       .expect(201);
 
-    await post("/games")
+    const oversized = await post("/games")
       .send({
         homeTeam: "Marlins",
         awayTeam: "Tiburones",
         padding: "y".repeat(1024 * 1024),
       })
       .expect(413);
+    expect(oversized.body.code).toBe("payload_too_large");
   });
 
   it("rejects an anonymous oversized import before the 10 MB parser", async () => {

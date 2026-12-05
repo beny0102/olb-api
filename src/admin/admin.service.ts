@@ -11,6 +11,7 @@ import type { Pool } from "pg";
 import { AuditLog } from "../audit/audit-log.service.js";
 import type { AuthContext } from "../auth/auth.service.js";
 import { uuidv7 } from "../domain/uuid7.js";
+import { apiError } from "../errors/api-error.js";
 import {
   hasCompetitionAdmin,
   hasOrgAdmin,
@@ -1010,13 +1011,17 @@ export class AdminService {
 
       if (identityChanged) {
         if (await this.gameHasEvents(id, current.lastSeq)) {
-          throw new ConflictException(
+          throw apiError(
+            409,
+            "game_identity_locked",
             "game has events; teams, season and competition are frozen",
           );
         }
         const summary = await league.getGameSummary(id);
         if (summary && (summary.homeScore !== null || summary.awayScore !== null)) {
-          throw new ConflictException(
+          throw apiError(
+            409,
+            "game_identity_locked",
             "game has a summary; teams, season and competition are frozen",
           );
         }
@@ -1126,7 +1131,7 @@ export class AdminService {
       this.access.assertGameManager(auth, currentSeason, current);
 
       if (await this.gameHasEvents(id, current.lastSeq)) {
-        throw new ConflictException("game has events and cannot be deleted");
+        throw apiError(409, "game_has_events", "game has events and cannot be deleted");
       }
 
       const summary = await league.getGameSummary(game.id);

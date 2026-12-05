@@ -4,6 +4,7 @@ import type { MembershipRecord, Role } from "../auth/auth.store.js";
 import { hasAnyRole, hasCompetitionAdmin, hasOrgAdmin, hasTeamRole } from "../auth/scopes.js";
 import { isUuidV7 } from "../domain/uuid7.js";
 import { GameNotFoundError } from "../store/errors.js";
+import { apiError } from "../errors/api-error.js";
 import {
   LEAGUE_STORE,
   type LeagueGameRecord,
@@ -131,7 +132,9 @@ export class GameAccessService {
       // organization to check. They are read-only until an operator claims
       // them; allowing any organization admin to write would cross tenants.
       if (legacy.organizationId === null) {
-        throw new ForbiddenException(
+        throw apiError(
+          403,
+          "legacy_game_unclaimed",
           "legacy game has no organization; claim it before writing",
         );
       }
