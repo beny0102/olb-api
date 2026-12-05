@@ -207,6 +207,34 @@ describe.skipIf(!enabled)("service concurrency on Postgres", () => {
     expect(rescheduled.body).toMatchObject({ venue: "Parque Nuevo" });
   });
 
+  it("re-authorises game edits after a concurrent scope move", async () => {
+    const gameId = await createCatalogGame();
+    const organization = await league.upsertOrganization({
+      id: uuidv7(),
+      name: "Other Organisation",
+      slug: `other-${process.pid}`,
+      createdAt: new Date().toISOString(),
+    });
+    const season = await league.upsertSeason({
+      id: uuidv7(),
+      organizationId: organization.id,
+      name: "Other Season",
+      year: 2099,
+      status: "active",
+      startsOn: null,
+      endsOn: null,
+    });
+    await pool.query(
+      `UPDATE games SET season_id = $2, competition_id = NULL WHERE id = $1`,
+      [gameId, season.id],
+    );
+
+    await send("patch", `/admin/games/${gameId}`)
+      .send({ venue: "Fuera de alcance" })
+      .expect(403);
+    await send("delete", `/admin/games/${gameId}`).expect(403);
+  });
+
   it("records a game deletion in the audit log", async () => {
     const gameId = await createCatalogGame();
     await send("delete", `/admin/games/${gameId}`).expect(200);
