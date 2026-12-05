@@ -10,6 +10,7 @@ import {
   LOGIN_RATE_LIMITER,
 } from "./auth/login-rate-limit.js";
 import { AuthService } from "./auth/auth.service.js";
+import { DemoPasswordAuditService } from "./auth/demo-password-audit.js";
 import { AUTH_STORE, type AuthStore } from "./auth/auth.store.js";
 import { MemoryAuthStore } from "./auth/memory-auth.store.js";
 import { PostgresAuthStore } from "./auth/postgres-auth.store.js";
@@ -95,6 +96,7 @@ import { TransferService } from "./transfer/transfer.service.js";
     },
     AuthGuard,
     LogoutGuard,
+    DemoPasswordAuditService,
     ScopesService,
     CatalogAccessService,
     AdminService,
