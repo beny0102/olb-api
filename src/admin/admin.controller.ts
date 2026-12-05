@@ -179,6 +179,11 @@ export class AdminController {
     return this.admin.revokeNameConsent(auth, id);
   }
 
+  @Delete("players/:id/consent/guardian")
+  eraseGuardianData(@CurrentAuth() auth: AuthContext, @Param("id") id: string) {
+    return this.admin.eraseGuardianData(auth, id);
+  }
+
   @Delete("players/:id")
   deletePlayer(
     @CurrentAuth() auth: AuthContext,
