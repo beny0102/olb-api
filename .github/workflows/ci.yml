@@ -5,21 +5,54 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   api:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: olb_test
+          POSTGRES_PASSWORD: olb_test
+          POSTGRES_DB: olb_test
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U olb_test -d olb_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 56379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    env:
+      TEST_DATABASE_URL: postgres://olb_test:olb_test@127.0.0.1:55432/olb_test
+      TEST_REDIS_URL: redis://127.0.0.1:56379
     steps:
       - uses: actions/checkout@v4
         with:
           path: olb-api
 
-      # The contract is a local dependency until it is published to npm, so CI
-      # checks out both repositories side by side. This is the version-skew
-      # coupling accepted in ADR 0002: the API always builds against the
-      # latest contract.
+      # The contract is a local `file:` dependency until it is published to
+      # npm, so CI checks out both repositories side by side. Pin the tag for
+      # reproducible builds and bump the pin when the contract releases.
       - uses: actions/checkout@v4
         with:
           repository: beny0102/olb-contract
+          ref: v0.2.0
           path: olb-contract
 
       - uses: actions/setup-node@v4
@@ -43,3 +76,12 @@ jobs:
           npm run typecheck
           npm run build
           npm test
+
+      - name: Lint (warn only)
+        working-directory: olb-api
+        continue-on-error: true
+        run: npm run lint
+
+      - name: Audit production dependencies
+        working-directory: olb-api
+        run: npm audit --omit=dev --audit-level=high
