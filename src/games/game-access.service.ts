@@ -1,6 +1,6 @@
-import { ForbiddenException, Inject, Injectable } from "@nestjs/common";
+import { BadRequestException, ForbiddenException, Inject, Injectable } from "@nestjs/common";
 import type { AuthContext } from "../auth/auth.service.js";
-import type { Role } from "../auth/auth.store.js";
+import type { MembershipRecord, Role } from "../auth/auth.store.js";
 import { hasAnyRole, hasCompetitionAdmin, hasOrgAdmin, hasTeamRole } from "../auth/scopes.js";
 import { isUuidV7 } from "../domain/uuid7.js";
 import { GameNotFoundError } from "../store/errors.js";
@@ -57,6 +57,46 @@ export class GameAccessService {
     }
   }
 
+  /**
+   * Organization stamped on a legacy game at creation. A caller with several
+   * scoring organizations must name one; a caller with one gets it implicitly.
+   */
+  async resolveCreationOrganization(
+    auth: AuthContext,
+    requested: unknown,
+  ): Promise<string> {
+    const organizations = await this.scoringOrganizations(auth);
+    if (requested !== undefined) {
+      if (typeof requested !== "string" || !organizations.includes(requested)) {
+        throw new BadRequestException(
+          "organizationId must be an organization where the caller has a scoring role",
+        );
+      }
+      return requested;
+    }
+    if (organizations.length === 0) {
+      throw new BadRequestException("organizationId is required");
+    }
+    if (organizations.length > 1) {
+      throw new BadRequestException(
+        "organizationId is required when the caller belongs to several organizations",
+      );
+    }
+    return organizations[0]!;
+  }
+
+  /**
+   * True when an authenticated member of the game's organization, in any role,
+   * may read the unredacted event text. Legacy rows created before ownership
+   * was stamped have no organization, so only their explicit redactions apply.
+   */
+  async canSeePrivateText(auth: AuthContext | null, gameId: string): Promise<boolean> {
+    if (auth === null || !isUuidV7(gameId)) return false;
+    const organizationId = await this.getGameOrganization(gameId);
+    if (organizationId === null) return false;
+    return this.isMemberOfOrganization(auth, organizationId);
+  }
+
   async assertCanScore(auth: AuthContext, gameId: string): Promise<void> {
     await this.assertGameAccess(auth, gameId, SCORING_ROLES, false);
   }
@@ -84,11 +124,21 @@ export class GameAccessService {
     if (game === null || !hasLeagueIdentity(game)) {
       // Reject a game that exists in neither catalog nor event log before
       // checking roles, so a missing legacy game still answers 404.
-      if (!(await this.events.getGame(gameId))) throw new GameNotFoundError(gameId);
-      if (!hasAnyMembershipRole(auth, roles)) {
-        throw new ForbiddenException("scoring membership required for a legacy game");
+      const legacy = await this.events.getGame(gameId);
+      if (!legacy) throw new GameNotFoundError(gameId);
+
+      // Legacy rows created before ownership was recorded have no
+      // organization to check. Only an organization admin may still write
+      // them; scoring roles of arbitrary organizations are refused.
+      if (legacy.organizationId === null) {
+        if (hasAnyMembershipRole(auth, ["org_admin"])) return;
+        throw new ForbiddenException(
+          "legacy game has no organization; organization admin required",
+        );
       }
-      return;
+
+      if (await this.isMemberOfOrganization(auth, legacy.organizationId, roles)) return;
+      throw new ForbiddenException("game is outside the caller's scope");
     }
 
     if (await this.canWriteLeagueGame(auth, game, roles, allowVerifier)) return;
@@ -131,5 +181,87 @@ export class GameAccessService {
     }
 
     return false;
+  }
+
+  /** Organization that owns the game, catalog or legacy; null when unclaimed. */
+  async getGameOrganization(gameId: string): Promise<string | null> {
+    const leagueGame = await this.league.getGame(gameId);
+    if (leagueGame !== null && hasLeagueIdentity(leagueGame)) {
+      return this.leagueGameOrganization(leagueGame);
+    }
+    const legacy = await this.events.getGame(gameId);
+    return legacy?.organizationId ?? null;
+  }
+
+  private async leagueGameOrganization(game: LeagueGameRecord): Promise<string | null> {
+    if (game.seasonId !== null) {
+      const season = await this.league.getSeason(game.seasonId);
+      if (season) return season.organizationId;
+    }
+    if (game.competitionId !== null) {
+      const competition = await this.league.getCompetition(game.competitionId);
+      if (competition) {
+        const season = await this.league.getSeason(competition.seasonId);
+        if (season) return season.organizationId;
+      }
+    }
+    for (const teamSeasonId of [game.homeTeamSeasonId, game.awayTeamSeasonId]) {
+      if (teamSeasonId === null) continue;
+      const teamSeason = await this.league.getTeamSeason(teamSeasonId);
+      if (teamSeason) {
+        const season = await this.league.getSeason(teamSeason.seasonId);
+        if (season) return season.organizationId;
+      }
+    }
+    return null;
+  }
+
+  private async isMemberOfOrganization(
+    auth: AuthContext,
+    organizationId: string,
+    roles?: readonly Role[],
+  ): Promise<boolean> {
+    for (const membership of auth.memberships) {
+      if (roles !== undefined && !roles.includes(membership.role)) continue;
+      if ((await this.membershipOrganizationId(membership)) === organizationId) return true;
+    }
+    return false;
+  }
+
+  /** Organizations reached by the caller's memberships in one role. */
+  async organizationIdsForRole(auth: AuthContext, role: Role): Promise<string[]> {
+    const organizations = new Set<string>();
+    for (const membership of auth.memberships) {
+      if (membership.role !== role) continue;
+      const organizationId = await this.membershipOrganizationId(membership);
+      if (organizationId !== null) organizations.add(organizationId);
+    }
+    return [...organizations];
+  }
+
+  private async scoringOrganizations(auth: AuthContext): Promise<string[]> {
+    const organizations = new Set<string>();
+    for (const membership of auth.memberships) {
+      if (!SCORING_ROLES.includes(membership.role)) continue;
+      const organizationId = await this.membershipOrganizationId(membership);
+      if (organizationId !== null) organizations.add(organizationId);
+    }
+    return [...organizations];
+  }
+
+  private async membershipOrganizationId(
+    membership: MembershipRecord,
+  ): Promise<string | null> {
+    if (membership.scopeType === "organization") return membership.scopeId;
+    if (membership.scopeType === "competition") {
+      const competition = await this.league.getCompetition(membership.scopeId);
+      if (!competition) return null;
+      const season = await this.league.getSeason(competition.seasonId);
+      return season?.organizationId ?? null;
+    }
+    const teamSeason = await this.league.getTeamSeason(membership.scopeId);
+    if (!teamSeason) return null;
+    const season = await this.league.getSeason(teamSeason.seasonId);
+    return season?.organizationId ?? null;
   }
 }

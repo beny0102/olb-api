@@ -29,6 +29,11 @@ const VIEWER_EMAIL = "viewer@liga-metropolitana.olb";
 const VIEWER_PASSWORD = "olb-demo-viewer";
 const VIEWER_ID = "0192f3d0-0000-7000-8002-000000000777";
 
+const OUTSIDER_EMAIL = "admin@otra-liga.olb";
+const OUTSIDER_PASSWORD = "olb-demo-outsider";
+const OUTSIDER_ID = "0192f3d0-0000-7000-8002-000000000881";
+const OUTSIDER_ORGANIZATION_ID = "0192f3d0-0000-7020-8000-000000000882";
+
 const NORTH_GAME = "0192f3d0-0000-7000-8000-000000000201";
 const SOUTH_GAME = "0192f3d0-0000-7000-8000-000000000202";
 const ADMIN_GAME = "0192f3d0-0000-7000-8000-000000000203";
@@ -39,6 +44,7 @@ let adminToken: string;
 let tiburonesToken: string;
 let verifierToken: string;
 let viewerToken: string;
+let outsiderToken: string;
 
 beforeAll(async () => {
   delete process.env.DATABASE_URL;
@@ -71,13 +77,31 @@ beforeAll(async () => {
     role: "viewer",
     createdAt: "2026-01-01T00:00:00.000Z",
   });
+  await authStore.upsertUser({
+    id: OUTSIDER_ID,
+    email: OUTSIDER_EMAIL,
+    name: "Otra Liga Admin",
+    passwordHash: hashPassword(OUTSIDER_PASSWORD),
+    status: "active",
+    createdAt: "2026-01-01T00:00:00.000Z",
+  });
+  await authStore.upsertMembership({
+    id: "0192f3d0-0000-7000-8002-000000000883",
+    userId: OUTSIDER_ID,
+    scopeType: "organization",
+    scopeId: OUTSIDER_ORGANIZATION_ID,
+    role: "org_admin",
+    createdAt: "2026-01-01T00:00:00.000Z",
+  });
 
-  [adminToken, tiburonesToken, verifierToken, viewerToken] = await Promise.all([
-    login(app, ADMIN_EMAIL, ADMIN_PASSWORD),
-    login(app, TIBURONES_EMAIL, TIBURONES_PASSWORD),
-    login(app, VERIFIER_EMAIL, VERIFIER_PASSWORD),
-    login(app, VIEWER_EMAIL, VIEWER_PASSWORD),
-  ]);
+  [adminToken, tiburonesToken, verifierToken, viewerToken, outsiderToken] =
+    await Promise.all([
+      login(app, ADMIN_EMAIL, ADMIN_PASSWORD),
+      login(app, TIBURONES_EMAIL, TIBURONES_PASSWORD),
+      login(app, VERIFIER_EMAIL, VERIFIER_PASSWORD),
+      login(app, VIEWER_EMAIL, VIEWER_PASSWORD),
+      login(app, OUTSIDER_EMAIL, OUTSIDER_PASSWORD),
+    ]);
 
   // The catalog seed does not write event-store rows. Access checks read the
   // catalog, but a positive start/append still needs the game's empty log.
@@ -160,6 +184,28 @@ describe("legacy game writes require auth and scopes", () => {
     await post(`/games/${created.body.id}/start`, tiburonesToken).send({}).expect(201);
     await post(`/games/${created.body.id}/events`, tiburonesToken).send(pitch()).expect(201);
     await post(`/games/${created.body.id}/events`, viewerToken).send(pitch()).expect(403);
+  });
+
+  it("refuses scoring roles from another organization on a claimed legacy game", async () => {
+    const created = await post("/games", adminToken)
+      .send({ homeTeam: "Marlins", awayTeam: "Tiburones" })
+      .expect(201);
+
+    await post(`/games/${created.body.id}/start`, outsiderToken).send({}).expect(403);
+    await post(`/games/${created.body.id}/start`, tiburonesToken).send({}).expect(201);
+  });
+
+  it("reserves unclaimed legacy games for organization admins", async () => {
+    const legacyId = "0192f3d0-0000-7000-8000-000000000205";
+    await app.get<EventStore>(EVENT_STORE).createGame({
+      id: legacyId,
+      homeTeam: "Marlins",
+      awayTeam: "Tiburones",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    await post(`/games/${legacyId}/start`, tiburonesToken).send({}).expect(403);
+    await post(`/games/${legacyId}/start`, adminToken).send({}).expect(201);
   });
 });
 
