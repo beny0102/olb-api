@@ -20,7 +20,11 @@ import {
   type UserStatus,
 } from "../auth/auth.store.js";
 import { normalizeEmail, toPublicUser } from "../auth/auth.service.js";
-import { assertEmail, assertPassword } from "../auth/credentials.js";
+import {
+  assertEmail,
+  assertPassword,
+  MAX_PASSWORD_LENGTH,
+} from "../auth/credentials.js";
 import { hashPassword } from "../auth/passwords.js";
 import type { AuthContext } from "../auth/auth.service.js";
 import { uuidv7 } from "../domain/uuid7.js";
@@ -91,7 +95,10 @@ export class UsersService {
       assertEmail(requiredString(input, "email", MAX_EMAIL)),
     );
     const name = requiredString(input, "name");
-    const password = assertPassword(requiredString(input, "password", 200));
+    const password = assertPassword(
+      requiredString(input, "password", MAX_PASSWORD_LENGTH),
+      email,
+    );
     const membershipInputs = await this.parseMemberships(
       organizationId,
       input.memberships,
@@ -194,7 +201,10 @@ export class UsersService {
 
     const input = assertObject(body);
     assertKnownFields(input, ["password"]);
-    const password = assertPassword(requiredString(input, "password", 200));
+    const password = assertPassword(
+      requiredString(input, "password", MAX_PASSWORD_LENGTH),
+      user.email,
+    );
 
     if (!(await this.auth.setPasswordHash(user.id, hashPassword(password)))) {
       throw new NotFoundException(`user ${id} not found`);

@@ -148,6 +148,40 @@ describe("admin users", () => {
       .expect(403);
   });
 
+  it("rejects passwords under 12 characters, equal to the email, or common", async () => {
+    const short = await asAdmin("post", "/admin/users")
+      .send({
+        email: "short@liga-metropolitana.olb",
+        name: "Short",
+        password: "short-pass",
+      })
+      .expect(400);
+    expect(short.body.message).toContain("at least 12");
+
+    const sameAsEmail = await asAdmin("post", "/admin/users")
+      .send({
+        email: "same@liga-metropolitana.olb",
+        name: "Same",
+        password: "same@liga-metropolitana.olb",
+      })
+      .expect(400);
+    expect(sameAsEmail.body.message).toContain("email");
+
+    const common = await asAdmin("post", "/admin/users")
+      .send({
+        email: "common@liga-metropolitana.olb",
+        name: "Common",
+        password: "Password1234",
+      })
+      .expect(400);
+    expect(common.body.message).toContain("common");
+
+    const changed = await asAdmin("post", `/admin/users/${createdUserId}/password`)
+      .send({ password: "short-pass" })
+      .expect(400);
+    expect(changed.body.message).toContain("at least 12");
+  });
+
   it("creates a user with memberships and never returns the hash", async () => {
     const response = await asAdmin("get", `/admin/users`).expect(200);
     const users = response.body as Array<Record<string, unknown>>;

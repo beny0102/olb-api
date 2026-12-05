@@ -150,6 +150,18 @@ describe("setup HTTP flow", () => {
     expect(auth.body.user).toMatchObject({ email: "admin@liga-nueva.olb" });
   });
 
+  it("rejects a weak admin password without closing setup", async () => {
+    app = await createApp({ setupToken: TOKEN });
+    const weak = structuredClone(VALID_BODY);
+    weak.admin.password = "short-pass";
+
+    const response = await postSetup(app, weak).expect(400);
+    expect(response.body.message).toContain("at least 12");
+
+    const status = await request(app.getHttpServer()).get("/setup/status").expect(200);
+    expect(status.body).toEqual({ required: true });
+  });
+
   it("answers 401 for a wrong token and leaves setup open", async () => {
     app = await createApp({ setupToken: TOKEN });
 
