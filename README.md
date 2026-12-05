@@ -277,6 +277,7 @@ demo passwords. `seed:full` additionally needs `SEED_ADMIN_PASSWORD` (and uses
 | `SEED_NORTE_PASSWORD` | — | Password for the seeded competition admin |
 | `SEED_TIBURONES_PASSWORD` | — | Password for the seeded team admin/scorer |
 | `SEED_VERIFIER_PASSWORD` | — | Password for the seeded verifier |
+| `ALLOW_KNOWN_DEMO_PASSWORDS` | `0` | `1` lets production boot despite known demo passwords; warning only |
 | `RUN_DIR` | `deploy/run` | PID files (`api.pid`, `web.pid`) |
 | `LOG_DIR` | `deploy/logs` | `api.log`, `web.log` |
 
@@ -408,7 +409,9 @@ or the position instead, with empty `firstName`/`lastName`; an organization
 admin grants a per-player `public_name` consent before the full name appears.
 `GET /admin/team-seasons/:id` returns full names only to an `org_admin` of the
 season's organization or to `team_admin`/`scorer` of that exact team season;
-other members get the public label and `identified: false`. Deleting a player
+other members see the public label for private players while players with
+`namePublic: true` keep their name. `identified` is `true` when every returned
+name is visible to the caller. Deleting a player
 with `?force=true` removes the identity and roster rows while the event log
 keeps only the opaque player id.
 
@@ -417,7 +420,12 @@ Free text in events (`note.text`, `note.tags`, `ball_in_play.description` and
 `ejection.reason`, `game.suspend.reason`, `game.start.umpires[].name`) is
 private to the game's organization. Anonymous callers and members of other
 organizations receive `"[redacted]"` for strings and `[]` for arrays from
-`GET /games/:id/events`; organization members see the stored text. An
+`GET /games/:id/events`; organization members see the stored text. Unknown
+payload and envelope string fields, including `actor.id`, are also masked for
+those audiences. The response header `X-OLB-Projection` is `full` when the
+caller sees all stored text and `redacted` otherwise; the value is exposed to
+browser clients through CORS. An `Authorization` header that does not
+authenticate answers `401` instead of falling back to anonymous. An
 `org_admin` can make a field permanently private for every audience by writing
 a redaction; the whitelist above is enforced and the redaction applies to
 members too.
@@ -454,7 +462,12 @@ answers `200`. Missing, malformed, expired or revoked tokens answer `401`.
 missing. Passwords come only from `SEED_ADMIN_PASSWORD`,
 `SEED_NORTE_PASSWORD`, `SEED_TIBURONES_PASSWORD` and
 `SEED_VERIFIER_PASSWORD`; the API has no built-in demo password. A later seed
-run never updates an existing user's password or memberships.
+run never updates an existing user's password or memberships. Databases seeded
+before that rule may still carry the old public demo passwords. At boot the API
+checks only the four known demo emails against that old list: production
+refuses to start unless the operator sets `ALLOW_KNOWN_DEMO_PASSWORDS=1`, while
+other environments log a warning. Change those passwords and remove the
+override.
 
 | Email | Scope |
 | --- | --- |
@@ -677,10 +690,12 @@ another organization aborts with `409` and a conflict list; nothing is guessed
 and nothing is written. Applying runs in one transaction in dependency order;
 a second identical import reports `created: 0, updated: 0`. Rows absent from
 the bundle are never deleted. A game that already has events is left unchanged
-and reported as a warning. Import always stores players with
+and reported as a warning. Import always stores new players with
 `namePublic: false` and never imports consent records, even from an identified
 bundle: consent is granted inside the target organization, not copied from a
-file.
+file. When the bundle has `identified: false`, an existing player keeps its
+stored names; the masked label only creates missing players and never
+overwrites data already in the target database.
 
 The CLI uses the same endpoints, so the same scope rules apply:
 
@@ -704,15 +719,27 @@ authenticated user without the needed role answers `403`.
 | Method | Path | Required scope |
 | --- | --- | --- |
 | POST | `/games` | any `org_admin`, `competition_admin`, `team_admin` or `scorer` membership |
-| POST | `/games/:id/start` | catalog game: `org_admin` of its season's organization, `competition_admin` of its competition, or `team_admin`/`scorer` of either team season; legacy game: any scoring membership |
+| POST | `/games/:id/start` | catalog game: `org_admin` of its season's organization, `competition_admin` of its competition, or `team_admin`/`scorer` of either team season; claimed legacy game: a scoring membership of its organization |
 | POST | `/games/:id/finish` | same as `start` |
 | POST | `/games/:id/events` | same as `start` |
 | POST | `/games/:id/proposals` | scoring roles above, plus `verifier` of the game's competition |
 | POST | `/games/:id/proposals/:pid/resolve` | scoring roles above; a `verifier` cannot resolve |
 
-A legacy game is one with no league catalog row. It has no team or competition
-identity to check, so any of `org_admin`, `competition_admin`, `team_admin` or
-`scorer` may write it.
+A legacy game is one with no league catalog row. Games created through
+`POST /games` are stamped with the creator's organization and follow its
+scoring memberships. Older rows without an organization are read-only until an
+operator claims them:
+
+```bash
+npm run games:claim -- --game <game-uuidv7> --organization <organization-uuidv7>
+```
+
+The command needs `DATABASE_URL`, refuses catalog games and games that already
+have an organization, and prints the game, organization name and id on success.
+After a claim, the normal organization rules apply to writes, private text and
+redactions. The demo seed creates games through `POST /games`, so it must
+authenticate as an organization member; `seed:full` already logs in with
+`SEED_ADMIN_EMAIL`/`SEED_ADMIN_PASSWORD`.
 
 Appending a pitch:
 
