@@ -10,18 +10,37 @@ import {
   UnauthorizedException,
   UseGuards,
 } from "@nestjs/common";
+import { createHmac, randomBytes } from "node:crypto";
 import { CurrentAuth, AuthGuard, LogoutGuard } from "./auth.guard.js";
-import type { AuthContext } from "./auth.service.js";
+import { normalizeEmail, type AuthContext } from "./auth.service.js";
 import { AuthService } from "./auth.service.js";
+import { normalizeClientIp } from "../games/client-ip.js";
 import {
   LOGIN_RATE_LIMITER,
   type LoginRateLimiterContract,
 } from "./login-rate-limit.js";
 
+/** Process-local key: a restart changes the pseudonym, never the raw email. */
+const LOG_ACCOUNT_KEY = randomBytes(32);
+
 function loginEmail(body: unknown): string {
   if (typeof body !== "object" || body === null || !("email" in body)) return "";
   const email = (body as { email?: unknown }).email;
   return typeof email === "string" ? email : "";
+}
+
+function accountKey(email: string): string {
+  return createHmac("sha256", LOG_ACCOUNT_KEY)
+    .update(normalizeEmail(email))
+    .digest("hex")
+    .slice(0, 12);
+}
+
+/** Logs at most a network prefix, never the full client address. */
+function logIpPrefix(ip: string): string {
+  if (ip === "unknown" || ip.endsWith("::/64")) return ip;
+  const ipv4 = /^(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}$/.exec(ip);
+  return ipv4 ? `${ipv4[1]}.0/24` : "unknown";
 }
 
 @Controller("auth")
@@ -38,21 +57,28 @@ export class AuthController {
   @HttpCode(200)
   async login(@Body() body: unknown, @Ip() ip: string) {
     const email = loginEmail(body);
-    await this.limiter.assertAllowed(ip, email);
+    const clientIp = normalizeClientIp(ip);
+    await this.limiter.assertAllowed(clientIp, email);
     try {
       const result = await this.auth.login(body);
-      await this.limiter.recordSuccess(ip, email);
+      await this.limiter.recordSuccess(clientIp, email);
       return result;
     } catch (error) {
       if (error instanceof UnauthorizedException) {
-        await this.limiter.recordFailure(ip, email);
+        await this.limiter.recordFailure(clientIp, email);
         const backoffMs = await this.limiter.accountLockRemainingMs(email);
         if (backoffMs > 0) {
-          const account = email.trim().toLowerCase();
+          const userId = await this.auth
+            .userIdForEmail(email)
+            .catch(() => null);
           const retryAfterSeconds = Math.max(1, Math.ceil(backoffMs / 1000));
-          this.logger.warn(
-            `login lockout account=${account} ip=${ip} retryAfterSeconds=${retryAfterSeconds}`,
-          );
+          this.logger.warn({
+            event: "login_lockout",
+            userId,
+            accountKey: userId === null ? accountKey(email) : undefined,
+            ipPrefix: logIpPrefix(clientIp),
+            retryAfterSeconds,
+          });
         }
       }
       throw error;

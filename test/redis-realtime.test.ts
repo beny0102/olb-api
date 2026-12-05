@@ -162,6 +162,30 @@ describe.skipIf(!redisUrl)("redis realtime and login limits", () => {
     }
   });
 
+  it("keeps the address budget after a successful login", async () => {
+    const limiter = new RedisLoginRateLimiter(redisUrl!, {
+      windowMs: 60_000,
+      maxPerIdentity: 100,
+      maxPerIp: 3,
+    });
+    const ip = `198.51.100.${(Date.now() % 100) + 100}`;
+    const first = `spray-a-${Date.now()}@example.test`;
+
+    try {
+      await limiter.start();
+      await limiter.recordFailure(ip, first);
+      await limiter.recordFailure(ip, `spray-b-${Date.now()}@example.test`);
+      await limiter.recordSuccess(ip, first);
+      await limiter.recordFailure(ip, `spray-c-${Date.now()}@example.test`);
+
+      await expect(
+        limiter.assertAllowed(ip, `spray-d-${Date.now()}@example.test`),
+      ).rejects.toBeInstanceOf(HttpException);
+    } finally {
+      await limiter.stop().catch(() => undefined);
+    }
+  });
+
   it("clears only the account lock when an admin unlocks it", async () => {
     const limiter = new RedisLoginRateLimiter(redisUrl!, {
       windowMs: 60_000,
