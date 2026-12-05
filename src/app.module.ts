@@ -1,4 +1,5 @@
 import { Module } from "@nestjs/common";
+import { APP_FILTER } from "@nestjs/core";
 import type pg from "pg";
 import { AdminController } from "./admin/admin.controller.js";
 import { AdminService } from "./admin/admin.service.js";
@@ -16,6 +17,7 @@ import { MemoryAuthStore } from "./auth/memory-auth.store.js";
 import { PostgresAuthStore } from "./auth/postgres-auth.store.js";
 import { ScopesService } from "./auth/scopes.js";
 import { HealthController } from "./health.controller.js";
+import { DatabaseErrorFilter } from "./filters/database-error.filter.js";
 import { GameAccessService } from "./games/game-access.service.js";
 import { GamesController } from "./games/games.controller.js";
 import { GamesService } from "./games/games.service.js";
@@ -66,6 +68,7 @@ import { TransferService } from "./transfer/transfer.service.js";
     PrivacyController,
   ],
   providers: [
+    { provide: APP_FILTER, useClass: DatabaseErrorFilter },
     GamesService,
     GameAccessService,
     PrivacyService,

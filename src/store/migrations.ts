@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type pg from "pg";
 
 export interface Migration {
@@ -224,6 +225,131 @@ CREATE TABLE IF NOT EXISTS event_redactions (
 CREATE INDEX IF NOT EXISTS event_redactions_game ON event_redactions (game_id);
 `,
   },
+  {
+    version: "005_append_only_events",
+    sql: `
+-- The log is append-only after insert. A controlled purge may rewrite bodies
+-- only inside a transaction that opts in with SET LOCAL olb.event_purge = 'on'.
+CREATE OR REPLACE FUNCTION olb_reject_event_mutation() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_setting('olb.event_purge', true) = 'on' THEN
+    IF TG_OP = 'DELETE' THEN
+      RETURN OLD;
+    END IF;
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'events are append-only: % is not allowed', TG_OP
+    USING ERRCODE = 'integrity_constraint_violation';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS events_no_update_delete ON events;
+CREATE TRIGGER events_no_update_delete
+  BEFORE UPDATE OR DELETE ON events
+  FOR EACH ROW EXECUTE FUNCTION olb_reject_event_mutation();
+
+DROP TRIGGER IF EXISTS events_no_truncate ON events;
+CREATE TRIGGER events_no_truncate
+  BEFORE TRUNCATE ON events
+  FOR EACH STATEMENT EXECUTE FUNCTION olb_reject_event_mutation();
+
+-- Row columns are a queryable copy of the body; they may not drift from it.
+ALTER TABLE events DROP CONSTRAINT IF EXISTS events_body_identity;
+ALTER TABLE events ADD CONSTRAINT events_body_identity CHECK (
+  body->>'gameId' = game_id::text
+  AND body->>'seq' = seq::text
+) NOT VALID;
+ALTER TABLE events VALIDATE CONSTRAINT events_body_identity;
+`,
+  },
+  {
+    version: "005b_proposal_status",
+    sql: `
+ALTER TABLE proposals DROP CONSTRAINT IF EXISTS proposals_status_check;
+ALTER TABLE proposals ADD CONSTRAINT proposals_status_check
+  CHECK (status IN ('open', 'accepted', 'rejected')) NOT VALID;
+ALTER TABLE proposals VALIDATE CONSTRAINT proposals_status_check;
+`,
+  },
+  {
+    version: "005c_session_expiry",
+    sql: `
+CREATE INDEX IF NOT EXISTS sessions_expires_at ON sessions (expires_at);
+`,
+  },
+  {
+    version: "005d_membership_cleanup",
+    sql: `
+-- memberships.scope_id is polymorphic and cannot carry a foreign key, so the
+-- owning row removes its memberships when it is deleted.
+CREATE OR REPLACE FUNCTION olb_delete_scope_memberships() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  DELETE FROM memberships
+   WHERE scope_type = TG_ARGV[0] AND scope_id = OLD.id;
+  RETURN OLD;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS organizations_memberships_cleanup ON organizations;
+CREATE TRIGGER organizations_memberships_cleanup
+  AFTER DELETE ON organizations
+  FOR EACH ROW EXECUTE FUNCTION olb_delete_scope_memberships('organization');
+
+DROP TRIGGER IF EXISTS competitions_memberships_cleanup ON competitions;
+CREATE TRIGGER competitions_memberships_cleanup
+  AFTER DELETE ON competitions
+  FOR EACH ROW EXECUTE FUNCTION olb_delete_scope_memberships('competition');
+
+DROP TRIGGER IF EXISTS team_seasons_memberships_cleanup ON team_seasons;
+CREATE TRIGGER team_seasons_memberships_cleanup
+  AFTER DELETE ON team_seasons
+  FOR EACH ROW EXECUTE FUNCTION olb_delete_scope_memberships('team_season');
+`,
+  },
+  {
+    version: "005e_game_seq",
+    sql: `
+-- games.seq is the next-sequence cache. Derive it from the log on insert so a
+-- direct writer cannot leave it behind, and reject moves that would lower it.
+CREATE OR REPLACE FUNCTION olb_sync_game_seq() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  UPDATE games SET seq = GREATEST(seq, NEW.seq) WHERE id = NEW.game_id;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS events_sync_game_seq ON events;
+CREATE TRIGGER events_sync_game_seq
+  AFTER INSERT ON events
+  FOR EACH ROW EXECUTE FUNCTION olb_sync_game_seq();
+
+CREATE OR REPLACE FUNCTION olb_guard_game_seq() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  log_seq integer;
+BEGIN
+  IF NEW.seq < OLD.seq THEN
+    RAISE EXCEPTION 'games.seq cannot decrease (was %, got %)', OLD.seq, NEW.seq
+      USING ERRCODE = 'integrity_constraint_violation';
+  END IF;
+  SELECT COALESCE(max(seq), -1) INTO log_seq FROM events WHERE game_id = NEW.id;
+  IF NEW.seq > log_seq THEN
+    RAISE EXCEPTION 'games.seq % is ahead of the log (max %)', NEW.seq, log_seq
+      USING ERRCODE = 'integrity_constraint_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS games_seq_monotonic ON games;
+CREATE TRIGGER games_seq_monotonic
+  BEFORE UPDATE OF seq ON games
+  FOR EACH ROW EXECUTE FUNCTION olb_guard_game_seq();
+`,
+  },
 ];
 
 /**
@@ -238,9 +364,16 @@ const MIGRATION_LOCK_KEY = 730124001;
  * `schema_migrations` table is the ledger; a failed migration rolls back the
  * DDL and leaves no version row behind.
  */
+export function migrationChecksum(sql: string): string {
+  return createHash("sha256").update(sql, "utf8").digest("hex");
+}
+
 export async function runMigrations(pool: pg.Pool): Promise<string[]> {
   const client = await pool.connect();
   try {
+    // A waiting DDL statement must not block API startup forever. Ten seconds
+    // is long enough for a healthy lock hand-off and fails visibly otherwise.
+    await client.query(`SET lock_timeout = '10s'`);
     await client.query(`SELECT pg_advisory_lock($1)`, [MIGRATION_LOCK_KEY]);
     await client.query(
       `CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -248,12 +381,41 @@ export async function runMigrations(pool: pg.Pool): Promise<string[]> {
          applied_at timestamptz NOT NULL DEFAULT now()
        )`,
     );
+    await client.query(
+      `ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS checksum text`,
+    );
 
     // Re-read after taking the lock: another replica may have applied the
     // whole set while this process was waiting.
-    const { rows } = await client.query<{ version: string }>(
-      `SELECT version FROM schema_migrations`,
+    const { rows } = await client.query<{ version: string; checksum: string | null }>(
+      `SELECT version, checksum FROM schema_migrations`,
     );
+    const byVersion = new Map(MIGRATIONS.map((migration) => [migration.version, migration]));
+    for (const row of rows) {
+      const migration = byVersion.get(row.version);
+      if (!migration) {
+        throw new Error(
+          `database has applied migration ${row.version}, but this build does not define it. ` +
+            "Deploy the matching build or remove the ledger row manually after reviewing " +
+            'README "Migrations".',
+        );
+      }
+      const expected = migrationChecksum(migration.sql);
+      if (row.checksum === null) {
+        // Ledger rows written before checksums existed cannot be verified.
+        // Pin them to the current file and verify every later startup.
+        await client.query(
+          `UPDATE schema_migrations SET checksum = $2 WHERE version = $1`,
+          [row.version, expected],
+        );
+      } else if (row.checksum !== expected) {
+        throw new Error(
+          `migration ${row.version} changed after it was applied ` +
+            `(ledger ${row.checksum}, code ${expected}). Add a new migration instead; ` +
+            'see README "Migrations" for manual recovery.',
+        );
+      }
+    }
     const applied = new Set(rows.map((row) => row.version));
     const appliedNow: string[] = [];
 
@@ -264,8 +426,8 @@ export async function runMigrations(pool: pg.Pool): Promise<string[]> {
         await client.query("BEGIN");
         await client.query(migration.sql);
         await client.query(
-          `INSERT INTO schema_migrations (version) VALUES ($1)`,
-          [migration.version],
+          `INSERT INTO schema_migrations (version, checksum) VALUES ($1, $2)`,
+          [migration.version, migrationChecksum(migration.sql)],
         );
         await client.query("COMMIT");
         appliedNow.push(migration.version);
@@ -280,6 +442,8 @@ export async function runMigrations(pool: pg.Pool): Promise<string[]> {
     await client
       .query(`SELECT pg_advisory_unlock($1)`, [MIGRATION_LOCK_KEY])
       .catch(() => undefined);
+    // Do not leak the migration lock timeout into pooled application queries.
+    await client.query(`RESET lock_timeout`).catch(() => undefined);
     client.release();
   }
 }

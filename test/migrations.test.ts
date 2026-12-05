@@ -48,23 +48,30 @@ describe.skipIf(!databaseUrl)("migrations and seed (postgres)", () => {
   });
 
   it("runs migrations twice, then seeds twice without duplicates", async () => {
-    expect(await runMigrations(pool)).toEqual([
+    const expectedMigrations = [
       "001_league_domain",
       "002_auth",
       "003_player_privacy",
       "004_privacy_hardening",
-    ]);
+      "005_append_only_events",
+      "005b_proposal_status",
+      "005c_session_expiry",
+      "005d_membership_cleanup",
+      "005e_game_seq",
+    ];
+    expect(await runMigrations(pool)).toEqual(expectedMigrations);
     expect(await runMigrations(pool)).toEqual([]);
 
-    const { rows: versions } = await pool.query<{ version: string }>(
-      `SELECT version FROM schema_migrations ORDER BY version`,
+    const { rows: versions } = await pool.query<{
+      version: string;
+      checksum: string | null;
+    }>(
+      `SELECT version, checksum FROM schema_migrations ORDER BY version`,
     );
-    expect(versions.map((row) => row.version)).toEqual([
-      "001_league_domain",
-      "002_auth",
-      "003_player_privacy",
-      "004_privacy_hardening",
-    ]);
+    expect(versions.map((row) => row.version)).toEqual(expectedMigrations);
+    for (const row of versions) {
+      expect(row.checksum).toMatch(/^[0-9a-f]{64}$/);
+    }
 
     const authTables = await pool.query<{ table_name: string }>(
       `SELECT table_name FROM information_schema.tables
@@ -125,7 +132,7 @@ describe.skipIf(!databaseUrl)("migrations and seed (postgres)", () => {
       sessions: 0,
       // Tiburones has two roles: team_admin and scorer.
       memberships: 5,
-      migration_rows: 4,
+      migration_rows: expectedMigrations.length,
     });
 
     for (const email of SEED_AUTH_EMAILS) {
@@ -200,12 +207,17 @@ describe.skipIf(!databaseUrl)("migrations and seed (postgres)", () => {
         "002_auth",
         "003_player_privacy",
         "004_privacy_hardening",
+        "005_append_only_events",
+        "005b_proposal_status",
+        "005c_session_expiry",
+        "005d_membership_cleanup",
+        "005e_game_seq",
       ]);
 
       const { rows } = await first.query<{ count: number }>(
         `SELECT count(*)::int AS count FROM schema_migrations`,
       );
-      expect(rows[0]?.count).toBe(4);
+      expect(rows[0]?.count).toBe(9);
     } finally {
       await first.end();
       await second.end();
