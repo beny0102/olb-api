@@ -80,6 +80,24 @@ export function projectEvent(event: StoredEvent, options: ProjectionOptions): St
   return projected as unknown as StoredEvent;
 }
 
+/**
+ * Returns a copy with the given free-text fields replaced by `[redacted]`.
+ * Used by the operator purge; the stored event is never mutated in place.
+ * Unknown field paths are ignored, matching the read-time projection.
+ */
+export function redactEventFields(
+  event: StoredEvent,
+  fieldPaths: readonly string[],
+): StoredEvent {
+  const projected = structuredClone(event) as unknown as Record<string, unknown>;
+  for (const fieldPath of fieldPaths) {
+    if (!isRedactableField(event.type, fieldPath)) continue;
+    const path = contractPath(event.type, fieldPath);
+    if (path !== null) walk(projected, tokenize(path));
+  }
+  return projected as unknown as StoredEvent;
+}
+
 /** Reads every value of a free-text path; arrays yield one value per item. */
 export function readFreeText(event: StoredEvent, fieldPath: string): string[] {
   const path = contractPath(event.type, fieldPath);

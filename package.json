@@ -18,6 +18,7 @@
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "db:migrate": "node dist/scripts/migrate.js",
+    "events:purge-redacted": "node dist/scripts/purge-redacted-events.js",
     "seed:demo": "node dist/scripts/seed-demo.js",
     "seed:league": "node dist/scripts/seed-league.js",
     "seed:full": "node dist/scripts/seed-full-game.js",
