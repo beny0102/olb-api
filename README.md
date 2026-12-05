@@ -253,7 +253,7 @@ await this.audit.record({
   action: "user.unlock",
   targetType: "user",
   targetId: userId,
-  metadata: { reason: "operator_request" }, // scalar fields only
+  metadata: { source: "operator" }, // scalar fields only; PII-like keys are dropped
 });
 ```
 
