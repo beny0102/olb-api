@@ -6,9 +6,10 @@ The event log is the source of truth. `GET /state`, `/boxscore` and `/standings`
 are recomputed from events, never stored. A correction is a new event
 (`revisionOf` / `amendment`); the log is append-only.
 
-Events are parsed with `parseEvent` from the published `@olb/contract` before
-they are stored. The contract is open: unknown fields survive, unknown event
-types are ignored.
+Events are parsed with `parseAnyEvent` from the published `@olb/contract`
+before they are stored; known types are still validated strictly. The contract
+is open: unknown fields survive, and a well-formed event of an unknown type is
+accepted, stored and ignored by the fold.
 
 ## Data rules
 

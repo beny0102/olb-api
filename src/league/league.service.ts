@@ -1,5 +1,5 @@
 import { Inject, Injectable, NotFoundException } from "@nestjs/common";
-import type { Event } from "@olb/contract/types";
+import type { StoredEvent } from "../domain/fold.js";
 import { foldEvents, type GameStatus } from "../domain/fold.js";
 import { isUuidV7 } from "../domain/uuid7.js";
 import {
@@ -230,7 +230,7 @@ export class LeagueService {
     return { ...game, status: "scheduled", score: null };
   }
 
-  private foldedView(game: LeagueGameRecord, events: readonly Event[]): LeagueGameView {
+  private foldedView(game: LeagueGameRecord, events: readonly StoredEvent[]): LeagueGameView {
     const state = foldEvents(events);
     return {
       ...game,

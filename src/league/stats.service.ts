@@ -5,6 +5,7 @@ import {
   applyEvent,
   initialState,
   type GameState,
+  type StoredEvent,
 } from "../domain/fold.js";
 import type {
   CompetitionRecord,
@@ -207,14 +208,14 @@ export class StatsService {
 
   private addGame(
     gameId: string,
-    events: readonly Event[],
+    events: readonly StoredEvent[],
     refs: Map<string, PlayerIdentity>,
     batting: Map<string, BattingTotals>,
     pitching: Map<string, PitchingTotals>,
   ): void {
     let state: GameState = initialState;
 
-    for (const event of appliedEvents(events)) {
+    for (const event of appliedEvents(events) as readonly Event[]) {
       const before = state;
 
       if (event.type === "pitch") {

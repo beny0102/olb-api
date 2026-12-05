@@ -50,6 +50,13 @@ const revision = (seq: number, call: string, target: string) =>
   );
 const amendment = (seq: number, targetSeq: number, replacement: unknown = null) =>
   event(seq, "amendment", { targetSeq, reason: "other", replacement });
+const amendmentById = (seq: number, targetId: string, targetSeq: number) =>
+  event(seq, "amendment", {
+    targetId,
+    targetSeq,
+    reason: "other",
+    replacement: null,
+  });
 
 describe("applied events", () => {
   it("applies a revision instead of the original pitch", () => {
@@ -60,6 +67,14 @@ describe("applied events", () => {
 
   it("removes the target of a void amendment and leaves a clean count", () => {
     const state = foldEvents([start(), pitch(1, "B"), amendment(2, 1)]);
+
+    expect(state.count).toEqual({ balls: 0, strikes: 0 });
+  });
+
+  it("voids by targetId when the targetSeq is a stale device cursor", () => {
+    // A device counted local seq 0 for the first pitch; the server stored it
+    // at 1. targetId is authoritative, so the stale targetSeq is ignored.
+    const state = foldEvents([start(), pitch(1, "B"), amendmentById(2, id(1), 0)]);
 
     expect(state.count).toEqual({ balls: 0, strikes: 0 });
   });

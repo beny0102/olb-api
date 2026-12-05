@@ -1,4 +1,16 @@
-import type { Event, FieldingPosition, RulesProfile } from "@olb/contract/types";
+import type {
+  Event,
+  FieldingPosition,
+  RulesProfile,
+  UnknownEvent,
+} from "@olb/contract/types";
+import { isKnownEventType } from "@olb/contract";
+
+/**
+ * A log entry. An event of a type this build does not know is still stored and
+ * read; the fold skips it (see the contract's open-event rule).
+ */
+export type StoredEvent = Event | UnknownEvent;
 
 export type GameStatus = "scheduled" | "live" | "final" | "suspended" | "forfeit";
 export type HalfInning = "top" | "bottom";
@@ -7,12 +19,14 @@ export type TeamSide = "home" | "away";
 export interface LineupSlot {
   player: string;
   position: FieldingPosition;
+  [key: string]: unknown;
 }
 
 export interface LineupState {
   battingOrder: LineupSlot[];
   pitcher?: string;
   dh?: boolean;
+  [key: string]: unknown;
 }
 
 export type Lineups = { home: LineupState; away: LineupState };
@@ -39,6 +53,8 @@ export interface GameState {
   pitcher: string | null;
   pitchCounts: Record<string, number>;
   rules: RulesProfile | null;
+  /** The contract's realtime state is open; extra fields must survive. */
+  [key: string]: unknown;
 }
 
 export const initialState: GameState = {
@@ -141,8 +157,13 @@ function forcedAdvance(bases: Bases, batter: string): { bases: Bases; runScored:
  * here from the fold's own counter before the counter is reset. A fourth ball
  * and a third strike therefore never leak a value the contract rejects.
  */
-export function applyEvent(state: GameState, event: Event): GameState {
-  const base: GameState = { ...state, lastSeq: event.seq };
+export function applyEvent(state: GameState, stored: StoredEvent): GameState {
+  const base: GameState = { ...state, lastSeq: stored.seq };
+
+  // An event type this version does not know is kept in the log but never
+  // changes state. Only then is the known union safe to narrow.
+  if (!isKnownEventType(stored.type)) return base;
+  const event = stored as Event;
 
   switch (event.type) {
     case "game.start":
@@ -421,28 +442,39 @@ export function applyEvent(state: GameState, event: Event): GameState {
 /**
  * The events a projection actually applies. A revision supersedes the event
  * named by `revisionOf`, and a void amendment (`replacement: null`) removes
- * the event at `targetSeq`. Both replaced events stay in the log: the
- * correction is append-only, only the fold skips the originals.
+ * the event named by `payload.targetId`, or by `payload.targetSeq` when the id
+ * is absent. `targetId` is authoritative; a stale `targetSeq` is ignored by
+ * the fold, and the API rejects it on append. Both replaced events stay in the
+ * log: the correction is append-only, only the fold skips the originals.
  *
  * A chain A <- B <- C leaves only C, because both A and B are superseded.
  */
-export function appliedEvents(events: readonly Event[]): Event[] {
+export function appliedEvents(events: readonly StoredEvent[]): StoredEvent[] {
   const superseded = new Set<string>();
   const voidTargets = new Set<number>();
+  const voidIds = new Set<string>();
 
-  for (const event of events) {
+  for (const event of events as readonly Event[]) {
     if (typeof event.revisionOf === "string") superseded.add(event.revisionOf);
     if (event.type === "amendment" && event.payload.replacement === null) {
-      voidTargets.add(event.payload.targetSeq);
+      if (typeof event.payload.targetId === "string") {
+        voidIds.add(event.payload.targetId);
+      } else {
+        voidTargets.add(event.payload.targetSeq);
+      }
     }
   }
 
   return events.filter(
-    (event) => !superseded.has(event.id) && !voidTargets.has(event.seq),
+    (event) =>
+      !superseded.has(event.id) && !voidIds.has(event.id) && !voidTargets.has(event.seq),
   );
 }
 
-export function foldEvents(events: readonly Event[], from: GameState = initialState): GameState {
+export function foldEvents(
+  events: readonly StoredEvent[],
+  from: GameState = initialState,
+): GameState {
   const state = appliedEvents(events).reduce(applyEvent, from);
   // A skipped event was still consumed by the log, so the projection's cursor
   // must include it; otherwise a resume from `lastSeq` would replay it.
@@ -548,7 +580,7 @@ function isError(code: string, fielders: readonly { role: string }[]): boolean {
  */
 export function foldBoxScore(
   gameId: string,
-  events: readonly Event[],
+  events: readonly StoredEvent[],
   players: ReadonlyMap<string, BoxPlayerReference> = new Map(),
 ): GameBoxScore {
   let state = initialState;
@@ -625,7 +657,7 @@ export function foldBoxScore(
     if (pitcher) pitcher.r += 1;
   };
 
-  for (const event of appliedEvents(events)) {
+  for (const event of appliedEvents(events) as readonly Event[]) {
     const before = state;
     const battingSide = before.battingTeam;
     const fieldingSide = otherSide(battingSide);

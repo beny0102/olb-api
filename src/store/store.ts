@@ -1,4 +1,4 @@
-import type { Event } from "@olb/contract/types";
+import type { StoredEvent } from "../domain/fold.js";
 
 export interface GameRecord {
   id: string;
@@ -61,8 +61,8 @@ export type CreateEventRedactionInput = EventRedactionRecord;
  * retried POST keeps the same identity; an omitted id is generated.
  */
 export type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
-export type EventDraft = DistributiveOmit<Event, "id" | "seq" | "contract" | "recordedAt"> & {
-  id?: Event["id"];
+export type EventDraft = DistributiveOmit<StoredEvent, "id" | "seq" | "contract" | "recordedAt"> & {
+  id?: StoredEvent["id"];
 };
 
 export interface EventStore {
@@ -81,12 +81,12 @@ export interface EventStore {
    * The callback runs inside the critical section so `build(seq)` cannot
    * observe a sequence number that another writer later reuses.
    */
-  append(gameId: string, build: (seq: number) => Event): Promise<Event>;
+  append(gameId: string, build: (seq: number) => StoredEvent): Promise<StoredEvent>;
 
-  listEvents(gameId: string, fromSeq: number): Promise<Event[]>;
+  listEvents(gameId: string, fromSeq: number): Promise<StoredEvent[]>;
 
   /** Looks up one event by its client-visible id, across every game. */
-  findEventById(id: string): Promise<Event | null>;
+  findEventById(id: string): Promise<StoredEvent | null>;
 
   createProposal(input: CreateProposalInput): Promise<ProposalRecord>;
   listProposals(gameId: string, status?: ProposalStatus): Promise<ProposalRecord[]>;

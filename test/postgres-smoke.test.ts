@@ -248,6 +248,46 @@ describe.skipIf(!enabled)("Postgres smoke", () => {
     });
   });
 
+  it("stores and projects an unknown event type on Postgres", async () => {
+    const legacy = await post("/games")
+      .send({ homeTeam: "Marlins", awayTeam: "Tiburones" })
+      .expect(201);
+    const gameId = legacy.body.id as string;
+    await post(`/games/${gameId}/start`).send({}).expect(201);
+
+    const appended = await post(`/games/${gameId}/events`)
+      .send({
+        type: "future.play",
+        source: "human",
+        actor: { kind: "user", id: "usr_01HX" },
+        payload: { text: "Ana Pérez", count: 3 },
+      })
+      .expect(201);
+    expect(appended.body).toMatchObject({ type: "future.play", seq: 1 });
+
+    const row = await pool.query<{ body: { type: string; payload: unknown } }>(
+      `SELECT body FROM events WHERE game_id = $1 AND seq = $2`,
+      [gameId, appended.body.seq],
+    );
+    expect(row.rows[0]?.body).toMatchObject({
+      type: "future.play",
+      payload: { text: "Ana Pérez", count: 3 },
+    });
+
+    const state = await request(app.getHttpServer())
+      .get(`/games/${gameId}/state`)
+      .expect(200);
+    expect(state.body).toMatchObject({ status: "live", lastSeq: 1 });
+    expect(state.body.count).toEqual({ balls: 0, strikes: 0 });
+
+    const anonymous = await request(app.getHttpServer())
+      .get(`/games/${gameId}/events`)
+      .expect(200);
+    expect(
+      anonymous.body.find((event: { type: string }) => event.type === "future.play"),
+    ).toMatchObject({ payload: { text: REDACTED_TEXT, count: 3 } });
+  });
+
   it("claims an orgless legacy game on Postgres", async () => {
     const gameId = "0192f3d0-0000-7000-8000-000000000299";
     const events = app.get<EventStore>(EVENT_STORE);

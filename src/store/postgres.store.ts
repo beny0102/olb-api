@@ -1,4 +1,4 @@
-import type { Event } from "@olb/contract/types";
+import type { StoredEvent } from "../domain/fold.js";
 import pg from "pg";
 import { uuidv7 } from "../domain/uuid7.js";
 import { GameNotFoundError } from "./errors.js";
@@ -142,7 +142,7 @@ export class PostgresEventStore implements EventStore {
     return (rowCount ?? 0) > 0;
   }
 
-  async append(gameId: string, build: (seq: number) => Event): Promise<Event> {
+  async append(gameId: string, build: (seq: number) => StoredEvent): Promise<StoredEvent> {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
@@ -172,16 +172,16 @@ export class PostgresEventStore implements EventStore {
     }
   }
 
-  async listEvents(gameId: string, fromSeq: number): Promise<Event[]> {
-    const { rows } = await this.pool.query<{ body: Event }>(
+  async listEvents(gameId: string, fromSeq: number): Promise<StoredEvent[]> {
+    const { rows } = await this.pool.query<{ body: StoredEvent }>(
       `SELECT body FROM events WHERE game_id = $1 AND seq >= $2 ORDER BY seq ASC`,
       [gameId, fromSeq],
     );
     return rows.map((row) => row.body);
   }
 
-  async findEventById(id: string): Promise<Event | null> {
-    const { rows } = await this.pool.query<{ body: Event }>(
+  async findEventById(id: string): Promise<StoredEvent | null> {
+    const { rows } = await this.pool.query<{ body: StoredEvent }>(
       `SELECT body FROM events WHERE body->>'id' = $1 LIMIT 1`,
       [id],
     );

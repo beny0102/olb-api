@@ -1,4 +1,4 @@
-import type { Event } from "@olb/contract/types";
+import type { StoredEvent } from "../domain/fold.js";
 import eventSchemaJson from "@olb/contract/schema/event.schema.json" with { type: "json" };
 import commonSchemaJson from "@olb/contract/schema/common.schema.json" with { type: "json" };
 import { REDACTED_TEXT } from "./constants.js";
@@ -152,10 +152,12 @@ export function eventMaskShapes(type: string): EventMaskShapes {
  * Numbers, booleans, nulls and keys are preserved; an unknown array of strings
  * becomes an empty array. Known fields are left alone for the caller to handle.
  */
-export function maskUnknownEventFields(event: Event): void {
+export function maskUnknownEventFields(event: StoredEvent): void {
   const shapes = eventMaskShapes(event.type);
   const record = event as unknown as JsonObject;
-  maskUnknownProperties(record, shapes.root, new Set(["payload"]));
+  // `type` is the discriminator that selects the branch; an unknown type has
+  // no branch, and masking it would erase the only identity of the event.
+  maskUnknownProperties(record, shapes.root, new Set(["payload", "type"]));
   if (isObject(record.payload)) {
     maskUnknownProperties(record.payload, shapes.payload);
   }

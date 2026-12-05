@@ -5,8 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { parseEvent } from "@olb/contract";
-import type { Event } from "@olb/contract/types";
+import { parseAnyEvent } from "@olb/contract";
 import { filter, interval, map, merge, of, type Observable } from "rxjs";
 import type { AuthContext } from "../auth/auth.service.js";
 import { PrivacyService } from "../privacy/privacy.service.js";
@@ -16,6 +15,7 @@ import {
   type BoxPlayerReference,
   type GameBoxScore,
   type GameState,
+  type StoredEvent,
 } from "../domain/fold.js";
 import { finishError } from "../domain/finish.js";
 import { computeStandings, type Standings } from "../domain/standings.js";
@@ -304,7 +304,7 @@ export class GamesService {
     return foldEvents(events);
   }
 
-  async listEvents(id: string, fromSeq: number): Promise<Event[]> {
+  async listEvents(id: string, fromSeq: number): Promise<StoredEvent[]> {
     assertGameId(id);
     await this.getGame(id);
     return this.store.listEvents(id, fromSeq);
@@ -318,12 +318,12 @@ export class GamesService {
     auth: AuthContext | null,
     id: string,
     fromSeq: number,
-  ): Promise<{ events: Event[]; projection: "full" | "redacted" }> {
+  ): Promise<{ events: StoredEvent[]; projection: "full" | "redacted" }> {
     const events = await this.listEvents(id, fromSeq);
     return this.privacy.projectEventsForAudience(auth, id, events);
   }
 
-  async appendEvent(id: string, body: unknown): Promise<Event> {
+  async appendEvent(id: string, body: unknown): Promise<StoredEvent> {
     assertGameId(id);
     const input = assertObject(body);
 
@@ -339,6 +339,14 @@ export class GamesService {
     }
 
     try {
+      // Cross-event references are checked before the append so an amendment
+      // or a revision can never point at a missing, foreign, later or
+      // amendment event. The store still assigns `seq` atomically.
+      if (input.type === "amendment" || typeof input.revisionOf === "string") {
+        const events = await this.store.listEvents(id, 0);
+        await this.assertCorrectionTargets(id, events, input);
+      }
+
       // A `game.end` appended through the generic endpoint is held to the same
       // rules as `/finish`: the reason must be able to end the game now and the
       // stated score must agree with the fold.
@@ -363,6 +371,96 @@ export class GamesService {
       if (stored && stored.gameId === id) return stored;
       throw error;
     }
+  }
+
+  /**
+   * Enforces the contract's cross-event rules for corrections.
+   *
+   * - `amendment.payload.targetId`, when present, is authoritative; a
+   *   `targetSeq` that disagrees with the target's server sequence answers
+   *   `400` (a stale multi-device cursor must be resolved first).
+   * - Without `targetId`, `targetSeq` names the target.
+   * - A target must exist in this game and precede the correction. An event
+   *   that exists in another game answers `409`, like reusing its id.
+   * - An amendment cannot target another amendment, so no cycle can form.
+   * - `revisionOf` must name an earlier event in the same game; because the
+   *   referenced event already exists, a cycle is impossible.
+   */
+  private async assertCorrectionTargets(
+    gameId: string,
+    events: readonly StoredEvent[],
+    input: Record<string, unknown>,
+  ): Promise<void> {
+    if (typeof input.revisionOf === "string") {
+      await this.requireEarlierEvent(
+        gameId,
+        events,
+        (event) => event.id === input.revisionOf,
+        `revisionOf event ${input.revisionOf}`,
+        input.revisionOf,
+      );
+    }
+
+    if (input.type !== "amendment") return;
+    const payload = input.payload;
+    if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return;
+    const amendment = payload as Record<string, unknown>;
+    const targetSeq = amendment.targetSeq;
+    const targetId = amendment.targetId;
+
+    if (typeof targetId === "string") {
+      const target = await this.requireEarlierEvent(
+        gameId,
+        events,
+        (event) => event.id === targetId,
+        `amendment target event ${targetId}`,
+        targetId,
+      );
+      if (target.type === "amendment") {
+        throw new BadRequestException("an amendment cannot target another amendment");
+      }
+      if (target.seq !== targetSeq) {
+        throw new BadRequestException("amendment targetSeq does not match targetId");
+      }
+      return;
+    }
+
+    const target =
+      typeof targetSeq === "number"
+        ? await this.requireEarlierEvent(
+            gameId,
+            events,
+            (event) => event.seq === targetSeq,
+            `amendment targetSeq ${targetSeq}`,
+          )
+        : null;
+    if (target !== null && target.type === "amendment") {
+      throw new BadRequestException("an amendment cannot target another amendment");
+    }
+  }
+
+  /**
+   * Finds a referenced event among the ones already in this game. A missing id
+   * is a `400`; an id that exists in another game is a `409`, matching the
+   * existing rule for reusing an event id.
+   */
+  private async requireEarlierEvent(
+    gameId: string,
+    events: readonly StoredEvent[],
+    matches: (event: StoredEvent) => boolean,
+    label: string,
+    lookupId?: string,
+  ): Promise<StoredEvent> {
+    const target = events.find(matches);
+    if (target !== undefined) return target;
+
+    if (lookupId !== undefined) {
+      const elsewhere = await this.store.findEventById(lookupId);
+      if (elsewhere !== null && elsewhere.gameId !== gameId) {
+        throw new ConflictException(`${label} belongs to another game`);
+      }
+    }
+    throw new BadRequestException(`${label} not found in this game`);
   }
 
   /**
@@ -464,7 +562,7 @@ export class GamesService {
    * unknown fields to survive, not to be silently dropped. A client-supplied
    * `id` and `occurredAt` are kept so an offline retry keeps its identity.
    */
-  private buildEvent(gameId: string, seq: number, body: Record<string, unknown>): Event {
+  private buildEvent(gameId: string, seq: number, body: Record<string, unknown>): StoredEvent {
     const now = new Date().toISOString();
     const candidate: Record<string, unknown> = {
       ...body,
@@ -477,7 +575,10 @@ export class GamesService {
     };
 
     try {
-      return parseEvent(candidate);
+      // Known types are validated strictly against their branch; a well-formed
+      // type this build does not know is accepted as an opaque event and kept
+      // in the log, where the fold skips it.
+      return parseAnyEvent(candidate);
     } catch (error) {
       throw new BadRequestException(`invalid event: ${(error as Error).message}`);
     }

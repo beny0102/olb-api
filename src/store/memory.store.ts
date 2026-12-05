@@ -1,5 +1,5 @@
 import { Injectable } from "@nestjs/common";
-import type { Event } from "@olb/contract/types";
+import type { StoredEvent } from "../domain/fold.js";
 import { uuidv7 } from "../domain/uuid7.js";
 import { GameNotFoundError } from "./errors.js";
 import type {
@@ -23,8 +23,8 @@ export class MemoryEventStore implements EventStore {
   readonly kind = "memory" as const;
 
   private readonly games = new Map<string, GameRecord>();
-  private readonly events = new Map<string, Event[]>();
-  private readonly eventsById = new Map<string, Event>();
+  private readonly events = new Map<string, StoredEvent[]>();
+  private readonly eventsById = new Map<string, StoredEvent>();
   private readonly tails = new Map<string, Promise<unknown>>();
   private readonly proposals = new Map<string, ProposalRecord>();
   private readonly proposalsByGame = new Map<string, string[]>();
@@ -79,7 +79,7 @@ export class MemoryEventStore implements EventStore {
     return true;
   }
 
-  async append(gameId: string, build: (seq: number) => Event): Promise<Event> {
+  async append(gameId: string, build: (seq: number) => StoredEvent): Promise<StoredEvent> {
     const previous = this.tails.get(gameId) ?? Promise.resolve();
     const run = previous.then(() => this.appendNow(gameId, build));
     this.tails.set(
@@ -89,11 +89,11 @@ export class MemoryEventStore implements EventStore {
     return run;
   }
 
-  async listEvents(gameId: string, fromSeq: number): Promise<Event[]> {
+  async listEvents(gameId: string, fromSeq: number): Promise<StoredEvent[]> {
     return (this.events.get(gameId) ?? []).filter((event) => event.seq >= fromSeq);
   }
 
-  async findEventById(id: string): Promise<Event | null> {
+  async findEventById(id: string): Promise<StoredEvent | null> {
     return this.eventsById.get(id) ?? null;
   }
 
@@ -169,7 +169,7 @@ export class MemoryEventStore implements EventStore {
     return;
   }
 
-  private appendNow(gameId: string, build: (seq: number) => Event): Event {
+  private appendNow(gameId: string, build: (seq: number) => StoredEvent): StoredEvent {
     const game = this.games.get(gameId);
     const log = this.events.get(gameId);
     if (!game || !log) throw new GameNotFoundError(gameId);

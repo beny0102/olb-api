@@ -6,7 +6,7 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import type { Event } from "@olb/contract/types";
+import type { StoredEvent } from "../domain/fold.js";
 import type { AuthContext } from "../auth/auth.service.js";
 import { hasOrgAdmin } from "../auth/scopes.js";
 import { isUuidV7 } from "../domain/uuid7.js";
@@ -51,8 +51,8 @@ export class PrivacyService {
   async projectEventsForAudience(
     auth: AuthContext | null,
     gameId: string,
-    events: readonly Event[],
-  ): Promise<{ events: Event[]; projection: "full" | "redacted" }> {
+    events: readonly StoredEvent[],
+  ): Promise<{ events: StoredEvent[]; projection: "full" | "redacted" }> {
     const redactions = await this.events.listRedactions(gameId);
     const byEvent = new Map<string, Set<string>>();
     for (const redaction of redactions) {

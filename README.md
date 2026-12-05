@@ -418,17 +418,21 @@ keeps only the opaque player id.
 Free text in events (`note.text`, `note.tags`, `ball_in_play.description` and
 `raw`, `amendment.note`, `discrepancy.resolution`, `interference.description`,
 `ejection.reason`, `game.suspend.reason`, `game.start.umpires[].name`) is
-private to the game's organization. Anonymous callers and members of other
-organizations receive `"[redacted]"` for strings and `[]` for arrays from
-`GET /games/:id/events`; organization members see the stored text. Unknown
-payload and envelope string fields, including `actor.id`, are also masked for
-those audiences. The response header `X-OLB-Projection` is `full` when the
-caller sees all stored text and `redacted` otherwise; the value is exposed to
-browser clients through CORS. An `Authorization` header that does not
-authenticate answers `401` instead of falling back to anonymous. An
-`org_admin` can make a field permanently private for every audience by writing
-a redaction; the whitelist above is enforced and the redaction applies to
-members too.
+private to the game's organization. The list is derived from the contract's
+generated `PRIVATE_FIELDS`, so an event type or private field added by a later
+contract minor is covered without a hand-maintained whitelist. Anonymous
+callers and members of other organizations receive `"[redacted]"` for strings
+and `[]` for arrays from `GET /games/:id/events`; organization members see the
+stored text. Unknown payload and envelope string fields, including `actor.id`,
+are also masked for those audiences. The response header `X-OLB-Projection` is
+`full` when the caller sees all stored text and `redacted` otherwise; the value
+is exposed to browser clients through CORS. An `Authorization` header that does
+not authenticate answers `401` instead of falling back to anonymous. An
+`org_admin` can make a field permanently private for every audience, including
+`actor.id`, by writing a redaction; the contract-derived whitelist is enforced
+and the redaction applies to members too. Field paths keep the API's existing
+`<type>.<path>` format (`note.text`, `game.start.umpires[].name`,
+`note.actor.id`), and the free-text search indexes `actor.id` as well.
 
 
 ## Authentication and scopes
@@ -773,7 +777,7 @@ server, and an invalid id fails validation with `400`.
 POST /games/:id/events
         │
         ▼
-  @olb/contract parseEvent      reject anything the contract does not describe
+  @olb/contract parseAnyEvent  reject malformed events; keep unknown types as opaque
         │
         ▼
   EventStore.append(gameId)     assign seq atomically, persist
@@ -790,8 +794,10 @@ Three properties are worth stating explicitly:
 - **Validation happens once, at the boundary.** Events are parsed with the
   published contract before they are stored, so an invalid `call` code or a
   missing actor never reaches the log.
-- **Unknown fields survive.** The contract is open; a newer scorekeeper can
-  send a field this build does not know and the API stores it untouched.
+- **Unknown fields and event types survive.** The contract is open; a newer
+  scorekeeper can send a field this build does not know and the API stores it
+  untouched. A well-formed event whose `type` this build does not know is
+  accepted, stored and skipped by the fold, never rejected or dropped.
 
 `GameState` follows `gameState` in the contract's common schema, so the same
 object can be wrapped in a realtime `snapshot` message without translation.
@@ -826,18 +832,34 @@ The projection applies the revision and skips the replaced event. A chain
 `A <- B <- C` applies only `C`, because both `A` and `B` are superseded.
 
 To void an event without a replacement, append an `amendment` with
-`payload.replacement: null` and `payload.targetSeq` set to the sequence number
-to remove. The target is skipped by the projection, and the amendment itself
-is a no-op in the fold:
+`payload.replacement: null` and either `payload.targetId` or `payload.targetSeq`
+naming the event to remove. The target is skipped by the projection, and the
+amendment itself is a no-op in the fold:
 
 ```json
 {
   "type": "amendment",
   "source": "human",
   "actor": { "kind": "user", "id": "usr_01HX" },
-  "payload": { "targetSeq": 3, "reason": "other", "replacement": null }
+  "payload": {
+    "targetId": "0192f3b2-0000-7000-8000-000000000010",
+    "targetSeq": 3,
+    "reason": "other",
+    "replacement": null
+  }
 }
 ```
+
+`targetId` is authoritative and `targetSeq` is a compatibility cursor. The API
+enforces the contract's cross-event rules on append: the target must exist in
+this game, precede the correction, and not be an amendment, and `revisionOf`
+must name an earlier event in the same game. When both `targetId` and
+`targetSeq` are present they must agree; a device that counted a different
+local sequence must resolve the server sequence first, or the request answers
+`400`. A target that exists in another game answers `409`; a missing or
+inconsistent target answers `400`. The fold voids by `targetId` when present
+and falls back to `targetSeq` only when the id is absent, so a stale cursor
+cannot remove the wrong event.
 
 Skipped events still count as consumed: `lastSeq` reflects the highest
 sequence number in the log, so a client resuming from `fromSeq` never replays

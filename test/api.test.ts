@@ -1,6 +1,6 @@
 import type { INestApplication } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
-import { isRealtimeMessage } from "@olb/contract";
+import { isRealtimeMessage, parseAnyEvent } from "@olb/contract";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AppModule } from "../src/app.module.js";
@@ -389,6 +389,61 @@ describe("olb-api", () => {
       .expect(400);
   });
 
+  it("accepts, stores and skips an unknown event type", async () => {
+    const gameId = await createGame();
+    const stateBefore = await request(app.getHttpServer())
+      .get(`/games/${gameId}/state`)
+      .expect(200);
+    const boxBefore = await request(app.getHttpServer())
+      .get(`/games/${gameId}/boxscore`)
+      .expect(200);
+
+    const appended = await post(`/games/${gameId}/events`)
+      .send({
+        id: "0192f3b1-0000-7000-8000-000000000006",
+        type: "future.play",
+        source: "human",
+        actor: { kind: "user", id: "usr_01HX" },
+        contact: "ana@example.test",
+        payload: { text: "Ana Pérez", tags: ["family"], count: 3 },
+      })
+      .expect(201);
+    expect(appended.body).toMatchObject({ type: "future.play", seq: stateBefore.body.lastSeq + 1 });
+
+    const stored = await request(app.getHttpServer())
+      .get(`/games/${gameId}/events`)
+      .expect(200);
+    const unknown = stored.body.find((event: { type: string }) => event.type === "future.play");
+    expect(unknown).toMatchObject({
+      contact: "[redacted]",
+      payload: { text: "[redacted]", tags: [], count: 3 },
+    });
+    for (const event of stored.body) expect(() => parseAnyEvent(event)).not.toThrow();
+
+    const asMember = await request(app.getHttpServer())
+      .get(`/games/${gameId}/events`)
+      .set("authorization", `Bearer ${token}`)
+      .expect(200);
+    expect(
+      asMember.body.find((event: { type: string }) => event.type === "future.play"),
+    ).toMatchObject({
+      contact: "ana@example.test",
+      payload: { text: "Ana Pérez", tags: ["family"], count: 3 },
+    });
+
+    const stateAfter = await request(app.getHttpServer())
+      .get(`/games/${gameId}/state`)
+      .expect(200);
+    expect(stateAfter.body).toEqual({
+      ...stateBefore.body,
+      lastSeq: appended.body.seq,
+    });
+    const boxAfter = await request(app.getHttpServer())
+      .get(`/games/${gameId}/boxscore`)
+      .expect(200);
+    expect(boxAfter.body).toEqual(boxBefore.body);
+  });
+
   it("applies a revision instead of the original event", async () => {
     const gameId = await createGame();
     const originalId = "0192f3b1-0000-7000-8000-000000000002";
@@ -436,6 +491,102 @@ describe("olb-api", () => {
 
     expect(state.body.count).toEqual({ balls: 0, strikes: 0 });
     expect(state.body.lastSeq).toBe(original.body.seq + 1);
+  });
+
+  it("voids by targetId and rejects a stale targetSeq from another device", async () => {
+    const gameId = await createGame();
+
+    // Server seq 1; a device that did not see game.start calls it local 0.
+    const original = await post(`/games/${gameId}/events`)
+      .send({ ...pitch("B"), id: "0192f3b1-0000-7000-8000-000000000007" })
+      .expect(201);
+    expect(original.body.seq).toBe(1);
+
+    const amendment = {
+      type: "amendment",
+      source: "human",
+      actor: { kind: "user", id: "usr_01HX" },
+      payload: {
+        targetId: original.body.id,
+        targetSeq: 0,
+        reason: "other",
+        replacement: null,
+      },
+    };
+    const rejected = await post(`/games/${gameId}/events`).send(amendment).expect(400);
+    expect(rejected.body.message).toBe("amendment targetSeq does not match targetId");
+
+    await post(`/games/${gameId}/events`)
+      .send({
+        ...amendment,
+        payload: { ...amendment.payload, targetSeq: original.body.seq },
+      })
+      .expect(201);
+
+    const state = await request(app.getHttpServer())
+      .get(`/games/${gameId}/state`)
+      .expect(200);
+    expect(state.body.count).toEqual({ balls: 0, strikes: 0 });
+    expect(state.body.lastSeq).toBe(2);
+  });
+
+  it("rejects amendment and revision targets that cannot exist", async () => {
+    const gameId = await createGame();
+    const otherGameId = await createGame();
+    const otherEvents = await request(app.getHttpServer())
+      .get(`/games/${otherGameId}/events`)
+      .expect(200);
+    const foreignId = otherEvents.body[0].id as string;
+
+    const amendment = {
+      type: "amendment",
+      source: "human",
+      actor: { kind: "user", id: "usr_01HX" },
+      payload: { targetSeq: 99, reason: "other", replacement: null },
+    };
+    const missing = await post(`/games/${gameId}/events`).send(amendment).expect(400);
+    expect(missing.body.message).toBe("amendment targetSeq 99 not found in this game");
+
+    const foreign = await post(`/games/${gameId}/events`)
+      .send({
+        ...amendment,
+        payload: { targetSeq: 0, targetId: foreignId, reason: "other", replacement: null },
+      })
+      .expect(409);
+    expect(foreign.body.message).toBe(
+      `amendment target event ${foreignId} belongs to another game`,
+    );
+
+    await post(`/games/${gameId}/events`)
+      .send({
+        ...amendment,
+        payload: { targetSeq: 0, reason: "other", replacement: null },
+      })
+      .expect(201);
+
+    const targetAmendment = {
+      ...amendment,
+      payload: { targetSeq: 1, reason: "other", replacement: null },
+    };
+    const nested = await post(`/games/${gameId}/events`).send(targetAmendment).expect(400);
+    expect(nested.body.message).toBe("an amendment cannot target another amendment");
+
+    const revision = await post(`/games/${gameId}/events`)
+      .send({
+        ...pitch("S"),
+        revisionOf: "0192f3b1-0000-7000-8000-0000000000ff",
+      })
+      .expect(400);
+    expect(revision.body.message).toBe(
+      "revisionOf event 0192f3b1-0000-7000-8000-0000000000ff not found in this game",
+    );
+
+    const foreignRevision = await post(`/games/${gameId}/events`)
+      .send({ ...pitch("S"), revisionOf: foreignId })
+      .expect(409);
+    expect(foreignRevision.body.message).toBe(
+      `revisionOf event ${foreignId} belongs to another game`,
+    );
   });
 
   it("answers 404 for an invalid game id instead of a storage error", async () => {
