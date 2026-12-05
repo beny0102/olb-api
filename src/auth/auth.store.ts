@@ -94,6 +94,8 @@ export interface AuthStore {
   revokeSession(tokenHash: string): Promise<void>;
   /** Revokes every active session of a user; returns the number revoked. */
   revokeSessionsByUser(userId: string): Promise<number>;
+  /** Deletes sessions past `now`; returns the number removed. */
+  purgeExpiredSessions(now?: Date): Promise<number>;
 
   upsertMembership(input: MembershipRecord): Promise<MembershipRecord>;
   getMembershipById(id: string): Promise<MembershipRecord | null>;

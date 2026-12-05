@@ -103,6 +103,7 @@ export class MemoryAuthStore implements AuthStore {
   }
 
   async createSession(input: SessionRecord): Promise<SessionRecord> {
+    await this.purgeExpiredSessions();
     const record: SessionRecord = { ...input };
     this.sessions.set(record.id, record);
     return { ...record };
@@ -130,6 +131,17 @@ export class MemoryAuthStore implements AuthStore {
       }
     }
     return revoked;
+  }
+
+  async purgeExpiredSessions(now: Date = new Date()): Promise<number> {
+    let purged = 0;
+    for (const [id, session] of this.sessions) {
+      if (Date.parse(session.expiresAt) <= now.getTime()) {
+        this.sessions.delete(id);
+        purged += 1;
+      }
+    }
+    return purged;
   }
 
   async upsertMembership(input: MembershipRecord): Promise<MembershipRecord> {
