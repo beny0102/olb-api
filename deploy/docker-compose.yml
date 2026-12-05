@@ -1,44 +1,104 @@
 name: olb-deploy
 
-# Demo deployment package for the OLB stack.
+# Canonical single-host deployment package.
 #
-#   cp deploy/.env.example deploy/.env
+#   ./deploy/init-env.sh
 #   docker compose -f deploy/docker-compose.yml up -d --build
 #
-# The live manual deployment on :3000/:3001 is not touched: this stack
-# publishes 3200/3201 and Postgres on 55451, all bound to localhost.
+# Postgres, Redis and the Caddy gateway are never published by default. The API
+# and web stay on loopback; enable the `gateway` profile for TLS. Secrets come
+# from deploy/.env and are required: there are no weak defaults. The API runs as
+# the least-privilege runtime role, migrations and the role setup run once as the
+# owner role, and Postgres exposes no host port (see
+# docker-compose.basic.db-port.yml for the opt-in operator port).
+
+x-api-image: &api-image
+  image: ${OLB_API_IMAGE:-olb-api:local}
+  build:
+    context: ../..
+    dockerfile: olb-api/Dockerfile
+
+x-db-credentials: &db-credentials
+  POSTGRES_SUPERUSER: ${POSTGRES_SUPERUSER:-postgres}
+  POSTGRES_SUPERUSER_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?run deploy/init-env.sh}
+  POSTGRES_DB: ${POSTGRES_DB:-olb}
+  DB_OWNER_USER: ${DB_OWNER_USER:?run deploy/init-env.sh}
+  DB_OWNER_PASSWORD: ${DB_OWNER_PASSWORD:?run deploy/init-env.sh}
+  DB_API_USER: ${DB_API_USER:?run deploy/init-env.sh}
+  DB_API_PASSWORD: ${DB_API_PASSWORD:?run deploy/init-env.sh}
+
 services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-olb}
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?run deploy/init-env.sh}
       POSTGRES_DB: ${POSTGRES_DB:-olb}
-    ports:
-      - "127.0.0.1:${POSTGRES_PORT:-55451}:5432"
+      <<: *db-credentials
     volumes:
       - olb-pgdata:/var/lib/postgresql/data
+      # Fresh volumes create both roles before the migration service runs.
+      - ./sql/roles.sql:/opt/olb/roles.sql:ro
+      - ./sql/roles.sh:/docker-entrypoint-initdb.d/00-olb-roles.sh:ro
+      - ./sql/roles.sh:/opt/olb/roles.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-olb}"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_SUPERUSER:-postgres} -d $${POSTGRES_DB:-olb}"]
       interval: 5s
       timeout: 3s
       retries: 12
     restart: unless-stopped
 
-  api:
-    build:
-      context: ../..
-      dockerfile: olb-api/Dockerfile
+  # One-shot DDL as the owner role. The API replicas never run migrations.
+  migrate:
+    <<: *api-image
+    command: ["node", "dist/scripts/migrate.js"]
     environment:
-      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-olb}@postgres:5432/${POSTGRES_DB:-olb}
+      DATABASE_URL: postgres://${DB_OWNER_USER}:${DB_OWNER_PASSWORD}@postgres:5432/${POSTGRES_DB:-olb}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  # Re-applies grants after migrations so new tables and sequences reach the
+  # runtime role and events/audit_log keep their SELECT + INSERT policy.
+  roles:
+    image: postgres:16-alpine
+    environment:
+      <<: *db-credentials
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_SUPERUSER:-postgres}
+      PGPASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?run deploy/init-env.sh}
+      PGDATABASE: ${POSTGRES_DB:-olb}
+      DB_LEGACY_OWNER: ${DB_LEGACY_OWNER:-}
+    volumes:
+      - ./sql/roles.sql:/opt/olb/roles.sql:ro
+      - ./sql/roles.sh:/opt/olb/roles.sh:ro
+    command: ["sh", "/opt/olb/roles.sh"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
+  api:
+    <<: *api-image
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://${DB_API_USER}:${DB_API_PASSWORD}@postgres:5432/${POSTGRES_DB:-olb}
       PORT: "3001"
-      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3200}
+      MIGRATE_ON_START: "false"
+      CORS_ORIGIN: ${CORS_ORIGIN:?run deploy/init-env.sh}
+      TRUST_PROXY: ${TRUST_PROXY:-0}
+      SETUP_TOKEN: ${SETUP_TOKEN:?run deploy/init-env.sh}
       SSE_MAX_CONNECTIONS: ${SSE_MAX_CONNECTIONS:-500}
       SSE_MAX_PER_IP: ${SSE_MAX_PER_IP:-20}
       SSE_HEARTBEAT_MS: ${SSE_HEARTBEAT_MS:-15000}
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      roles:
+        condition: service_completed_successfully
     ports:
       - "127.0.0.1:${API_PORT:-3201}:3001"
     healthcheck:
@@ -50,6 +110,7 @@ services:
     restart: unless-stopped
 
   web:
+    image: ${OLB_WEB_IMAGE:-olb-web:local}
     build:
       context: ../..
       dockerfile: olb-web/Dockerfile
@@ -71,9 +132,39 @@ services:
       retries: 5
     restart: unless-stopped
 
+  # Optional TLS path for the basic package:
+  #   docker compose -f deploy/docker-compose.yml --profile gateway up -d --build
+  # Set NEXT_PUBLIC_API_URL, CORS_ORIGIN and PUBLIC_ORIGIN to the gateway origin
+  # first (init-env.sh --gateway does it). The gateway is plain HTTPS in front of
+  # the same API and web services; it does not replace them.
+  gateway:
+    image: caddy:2-alpine
+    profiles: ["gateway"]
+    environment:
+      PUBLIC_HOST: ${PUBLIC_HOST:-localhost}
+      GATEWAY_HTTP_PORT: ${GATEWAY_HTTP_PORT:-9080}
+      GATEWAY_HTTPS_PORT: ${GATEWAY_HTTPS_PORT:-9443}
+    volumes:
+      - ${CADDYFILE:-./Caddyfile.internal}:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    ports:
+      - "${GATEWAY_BIND:-127.0.0.1}:${GATEWAY_HTTP_PORT:-9080}:${GATEWAY_HTTP_PORT:-9080}"
+      - "${GATEWAY_BIND:-127.0.0.1}:${GATEWAY_HTTPS_PORT:-9443}:${GATEWAY_HTTPS_PORT:-9443}"
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2019/config/ >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      start_period: 10s
+      retries: 5
+    restart: unless-stopped
+
 volumes:
   olb-pgdata:
-
-networks:
-  default:
-    name: olb-deploy
+  caddy-data:
+  caddy-config:

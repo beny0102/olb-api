@@ -1,46 +1,75 @@
 #!/usr/bin/env bash
 # Build and start the OLB stack as plain Node processes (no Docker, no root).
 #
-#   ./deploy/up.sh
-#   PUBLIC_HOST=127.0.0.1 API_PORT=3401 WEB_PORT=3400 \
-#     DATABASE_URL=postgres://postgres:olb@127.0.0.1:5432/olb ./deploy/up.sh
+#   DATABASE_URL=postgres://olb_owner:...@127.0.0.1:5432/olb ./deploy/up.sh
+#   DATABASE_URL=postgres://olb_api:...@127.0.0.1:5432/olb \
+#     MIGRATE_DATABASE_URL=postgres://olb_owner:...@127.0.0.1:5432/olb \
+#     PUBLIC_HOST=liga.local ./deploy/up.sh
 #   SEED=1 SEED_ADMIN_PASSWORD=... SEED_NORTE_PASSWORD=... \
 #     SEED_TIBURONES_PASSWORD=... SEED_VERIFIER_PASSWORD=... ./deploy/up.sh
 #
+# This is the development and single-host path; the canonical packages in this
+# directory are the Docker deployment. Both API and web bind 127.0.0.1 by
+# default: put a reverse proxy (Tailscale Serve, Caddy) in front for LAN access.
+#
+# DATABASE_URL is required and has no weak default. When MIGRATE_DATABASE_URL is
+# set, migrations run once as that owner role and the API starts with
+# MIGRATE_ON_START=false against the runtime role; otherwise the API applies its
+# own migrations, which only works when DATABASE_URL is a role that owns the
+# schema.
+#
 # Seeding is opt-in. When SEED=1 every seed password must be supplied through
-# its environment variable; there is no demo password fallback.
-# The script builds the contract, the API and the web app, starts the API first,
-# waits for /health, then starts web and waits for /. The scorer is part of the
-# web app at /score, so there is no separate scorer process. PIDs and logs live
-# under deploy/run and deploy/logs, both gitignored. Stop with ./deploy/down.sh.
+# its environment variable; there is no demo password fallback. PIDs and logs
+# live under deploy/run and deploy/logs, both gitignored. Stop with down.sh.
 set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd -- "$SCRIPT_DIR/.." && pwd)
 WORKSPACE=$(cd -- "$ROOT/.." && pwd)
 
-PUBLIC_HOST=${PUBLIC_HOST:-arch-server.tailc46b97.ts.net}
+BIND_HOST=${BIND_HOST:-127.0.0.1}
+PUBLIC_HOST=${PUBLIC_HOST:-localhost}
 API_PORT=${API_PORT:-3001}
 WEB_PORT=${WEB_PORT:-3000}
-DATABASE_URL=${DATABASE_URL:-postgres://postgres:olb@127.0.0.1:5432/olb}
+DATABASE_URL=${DATABASE_URL:-}
+MIGRATE_DATABASE_URL=${MIGRATE_DATABASE_URL:-}
 SEED=${SEED:-0}
 RUN_DIR=${RUN_DIR:-$SCRIPT_DIR/run}
 LOG_DIR=${LOG_DIR:-$SCRIPT_DIR/logs}
 
+if [ -z "$DATABASE_URL" ]; then
+  echo "up.sh: DATABASE_URL is required; there is no weak default." >&2
+  echo "Example: DATABASE_URL=postgres://olb_api:PASSWORD@127.0.0.1:5432/olb ./deploy/up.sh" >&2
+  exit 1
+fi
+
+case "$BIND_HOST" in
+  127.0.0.1 | ::1 | localhost) ;;
+  *)
+    echo "up.sh: BIND_HOST=$BIND_HOST exposes the processes beyond this host." >&2
+    echo "Use a reverse proxy and pass BIND_HOST=0.0.0.0 deliberately." >&2
+    ;;
+esac
+
 # Public URLs are what the browser and the API see. They default to the plain
-# ports; behind Tailscale Serve point them at the HTTPS tailnet URLs while the
-# processes keep listening on the local ports.
+# loopback ports; behind Tailscale Serve point them at the HTTPS tailnet URLs
+# while the processes keep listening on 127.0.0.1.
 API_PUBLIC_URL=${API_PUBLIC_URL:-http://${PUBLIC_HOST}:${API_PORT}}
 WEB_PUBLIC_URL=${WEB_PUBLIC_URL:-http://${PUBLIC_HOST}:${WEB_PORT}}
 
-# The API accepts a comma-separated allowlist. Always keep the direct HTTP
-# origins so local curl and a browser on the host still work.
-CORS_ORIGINS="$WEB_PUBLIC_URL,$API_PUBLIC_URL"
-for fallback in "http://${PUBLIC_HOST}:${WEB_PORT}" "http://${PUBLIC_HOST}:${API_PORT}"; do
+# The API accepts a comma-separated allowlist. Always keep localhost origins so
+# a browser on the host and local curl work even when PUBLIC_HOST is a LAN name.
+add_origin() {
   case ",$CORS_ORIGINS," in
-    *",$fallback,"*) ;;
-    *) CORS_ORIGINS="$CORS_ORIGINS,$fallback" ;;
+    *",$1,"*) ;;
+    *) CORS_ORIGINS="${CORS_ORIGINS:+$CORS_ORIGINS,}$1" ;;
   esac
+}
+CORS_ORIGINS="$WEB_PUBLIC_URL"
+add_origin "$API_PUBLIC_URL"
+for host in localhost 127.0.0.1; do
+  add_origin "http://${host}:${WEB_PORT}"
+  add_origin "http://${host}:${API_PORT}"
 done
 
 case "$SEED" in
@@ -128,7 +157,10 @@ start_api() {
       DATABASE_URL="$DATABASE_URL" \
       PORT="$API_PORT" \
       CORS_ORIGIN="$CORS_ORIGINS" \
-      setsid node dist/main.js >>"$LOG_DIR/api.log" 2>&1 &
+      MIGRATE_ON_START="$MIGRATE_ON_START" \
+      OLB_BIND_HOST="$BIND_HOST" \
+      setsid node --require "$SCRIPT_DIR/bind-loopback.cjs" dist/main.js \
+      >>"$LOG_DIR/api.log" 2>&1 &
     echo $! >"$RUN_DIR/api.pid"
   )
 }
@@ -167,7 +199,7 @@ start_next() {
   (
     cd "$standalone"
     NODE_ENV=production \
-      HOSTNAME=0.0.0.0 \
+      HOSTNAME="$BIND_HOST" \
       PORT="$port" \
       API_URL="http://127.0.0.1:${API_PORT}" \
       setsid node "$server" >>"$LOG_DIR/$name.log" 2>&1 &
@@ -183,21 +215,32 @@ npm --prefix "$WORKSPACE/olb-contract" run build
 echo "==> building olb-api"
 npm --prefix "$ROOT" run build
 
+if [ -n "$MIGRATE_DATABASE_URL" ]; then
+  echo "==> applying migrations as the owner role"
+  DATABASE_URL="$MIGRATE_DATABASE_URL" npm --prefix "$ROOT" run db:migrate
+  MIGRATE_ON_START=false
+else
+  echo "==> no MIGRATE_DATABASE_URL; the API applies migrations at startup"
+  MIGRATE_ON_START=true
+fi
+
 echo "==> building olb-web ($API_PUBLIC_URL)"
 NEXT_PUBLIC_API_URL="$API_PUBLIC_URL" \
   npm --prefix "$WORKSPACE/olb-web" run build
 
-echo "==> starting api on :$API_PORT"
+echo "==> starting api on ${BIND_HOST}:$API_PORT"
 start_api
-wait_for_url "http://127.0.0.1:${API_PORT}/health" "api"
+wait_for_url "http://127.0.0.1:${API_PORT}/health/ready" "api"
 
-echo "==> starting web on :$WEB_PORT"
+echo "==> starting web on ${BIND_HOST}:$WEB_PORT"
 start_next web "$WORKSPACE/olb-web" "$WEB_PORT"
 wait_for_url "http://127.0.0.1:${WEB_PORT}/" "web"
 
 if [ "$SEED" = "1" ]; then
   echo "==> seeding league catalog and users (create-only)"
-  DATABASE_URL="$DATABASE_URL" npm --prefix "$ROOT" run seed:league
+  # seed-league runs migrations, so it uses the owner URL when one is provided.
+  seed_database_url="${MIGRATE_DATABASE_URL:-$DATABASE_URL}"
+  DATABASE_URL="$seed_database_url" npm --prefix "$ROOT" run seed:league
   echo "==> seeding the completed league game (create-only)"
   API_URL="http://127.0.0.1:${API_PORT}" npm --prefix "$ROOT" run seed:full
 else
@@ -207,9 +250,9 @@ fi
 trap - EXIT
 
 echo
-echo "OLB stack is up."
+echo "OLB stack is up (bound to ${BIND_HOST})."
 echo "  web     $WEB_PUBLIC_URL  (scorer at $WEB_PUBLIC_URL/score)"
-echo "  api     $API_PUBLIC_URL  (health: $API_PUBLIC_URL/health)"
+echo "  api     $API_PUBLIC_URL  (health: $API_PUBLIC_URL/health/ready)"
 echo "  pids    $RUN_DIR/{api,web}.pid"
 echo "  logs    $LOG_DIR/{api,web}.log"
 echo "Stop with: $SCRIPT_DIR/down.sh"

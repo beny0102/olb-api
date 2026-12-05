@@ -1,12 +1,39 @@
-# Multi-replica front door. API paths are stripped of /api before reaching
-# olb-api; everything else is served by the web app. SSE responses must not be
-# buffered.
-:8080 {
+# Public HTTPS gateway: automatic certificates for a real domain.
+#
+# Use this file only when PUBLIC_HOST resolves to the host and ports 80/443 are
+# reachable from the internet, so Caddy can obtain and renew a certificate.
+# For localhost, a LAN name or a tailnet name, use Caddyfile.internal instead.
+#
+#   CADDYFILE=./Caddyfile GATEWAY_BIND=0.0.0.0 \
+#     GATEWAY_HTTP_PORT=80 GATEWAY_HTTPS_PORT=443 \
+#     docker compose -f deploy/docker-compose.scaled.yml up -d
+#
+# The API is reached at /api/* (the prefix is stripped); everything else is the
+# web app. SSE responses are never buffered.
+{
+	http_port {$GATEWAY_HTTP_PORT:80}
+	https_port {$GATEWAY_HTTPS_PORT:443}
+	auto_https disable_redirects
+	admin 127.0.0.1:2019
+}
+
+http://{$PUBLIC_HOST:localhost}:{$GATEWAY_HTTP_PORT:80} {
+	redir https://{$PUBLIC_HOST:localhost}:{$GATEWAY_HTTPS_PORT:443}{uri} permanent
+}
+
+{$PUBLIC_HOST:localhost}:{$GATEWAY_HTTPS_PORT:443} {
+	header {
+		# HTTPS only: the plain-HTTP site answers with a redirect.
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
 	handle_path /api/* {
 		reverse_proxy api:3001 {
 			flush_interval -1
 		}
 	}
+
 	handle {
 		reverse_proxy web:3000
 	}

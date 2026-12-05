@@ -1,25 +1,46 @@
 name: olb-scaled
 
-# Multi-replica deployment: two API processes, Redis for ephemeral fan-out and
-# login counters, and one Caddy gateway. Use the basic compose file for the
-# single-process volunteer deployment; Redis is optional there.
+# Canonical multi-replica deployment package.
 #
-#   cp deploy/.env.scaled.example deploy/.env
+#   ./deploy/init-env.sh --profile scaled
 #   docker compose -f deploy/docker-compose.scaled.yml up -d --build --scale api=2
 #
-# The gateway is the only published port. API, web and Redis stay on the
-# compose network. Set PUBLIC_ORIGIN to the address users actually open.
+# Postgres, Redis, the API and the web are never published. One Caddy gateway
+# terminates TLS and is the only host port. Migrations run once in a one-shot
+# owner container before any API replica starts; the replicas run with
+# MIGRATE_ON_START=false and the least-privilege runtime role. Redis requires a
+# password and holds only ephemeral fan-out and login state.
+
+x-api-image: &api-image
+  image: ${OLB_API_IMAGE:-olb-api:local}
+  build:
+    context: ../..
+    dockerfile: olb-api/Dockerfile
+
+x-db-credentials: &db-credentials
+  POSTGRES_SUPERUSER: ${POSTGRES_SUPERUSER:-postgres}
+  POSTGRES_SUPERUSER_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?run deploy/init-env.sh}
+  POSTGRES_DB: ${POSTGRES_DB:-olb}
+  DB_OWNER_USER: ${DB_OWNER_USER:?run deploy/init-env.sh}
+  DB_OWNER_PASSWORD: ${DB_OWNER_PASSWORD:?run deploy/init-env.sh}
+  DB_API_USER: ${DB_API_USER:?run deploy/init-env.sh}
+  DB_API_PASSWORD: ${DB_API_PASSWORD:?run deploy/init-env.sh}
+
 services:
   db:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-olb}
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?run deploy/init-env.sh}
       POSTGRES_DB: ${POSTGRES_DB:-olb}
+      <<: *db-credentials
     volumes:
       - olb-pgdata:/var/lib/postgresql/data
+      - ./sql/roles.sql:/opt/olb/roles.sql:ro
+      - ./sql/roles.sh:/docker-entrypoint-initdb.d/00-olb-roles.sh:ro
+      - ./sql/roles.sh:/opt/olb/roles.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-olb}"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_SUPERUSER:-postgres} -d $${POSTGRES_DB:-olb}"]
       interval: 5s
       timeout: 3s
       retries: 12
@@ -27,7 +48,16 @@ services:
 
   redis:
     image: redis:7-alpine
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --requirepass
+      - ${REDIS_PASSWORD:?run deploy/init-env.sh}
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?run deploy/init-env.sh}
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -35,28 +65,58 @@ services:
       retries: 12
     restart: unless-stopped
 
-  api:
-    build:
-      context: ../..
-      dockerfile: olb-api/Dockerfile
+  migrate:
+    <<: *api-image
+    command: ["node", "dist/scripts/migrate.js"]
     environment:
-      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-olb}@db:5432/${POSTGRES_DB:-olb}
+      DATABASE_URL: postgres://${DB_OWNER_USER}:${DB_OWNER_PASSWORD}@db:5432/${POSTGRES_DB:-olb}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  roles:
+    image: postgres:16-alpine
+    environment:
+      <<: *db-credentials
+      PGHOST: db
+      PGUSER: ${POSTGRES_SUPERUSER:-postgres}
+      PGPASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?run deploy/init-env.sh}
+      PGDATABASE: ${POSTGRES_DB:-olb}
+      DB_LEGACY_OWNER: ${DB_LEGACY_OWNER:-}
+    volumes:
+      - ./sql/roles.sql:/opt/olb/roles.sql:ro
+      - ./sql/roles.sh:/opt/olb/roles.sh:ro
+    command: ["sh", "/opt/olb/roles.sh"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
+  api:
+    <<: *api-image
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://${DB_API_USER}:${DB_API_PASSWORD}@db:5432/${POSTGRES_DB:-olb}
       PORT: "3001"
-      CORS_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:8080}
-      REDIS_URL: redis://redis:6379
-      REQUIRE_REDIS: "1"
+      MIGRATE_ON_START: "false"
+      CORS_ORIGIN: ${CORS_ORIGIN:?run deploy/init-env.sh}
       TRUST_PROXY: "1"
+      SETUP_TOKEN: ${SETUP_TOKEN:?run deploy/init-env.sh}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?run deploy/init-env.sh}@redis:6379
+      REQUIRE_REDIS: "1"
       SSE_MAX_CONNECTIONS: ${SSE_MAX_CONNECTIONS:-500}
       SSE_MAX_PER_IP: ${SSE_MAX_PER_IP:-20}
       SSE_HEARTBEAT_MS: ${SSE_HEARTBEAT_MS:-15000}
-      # Two replicas must answer first-run setup with the same token. There is
-      # no default: the stack refuses to start until a real secret is supplied.
-      SETUP_TOKEN: ${SETUP_TOKEN:?SETUP_TOKEN is required to run the scaled stack}
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      roles:
+        condition: service_completed_successfully
     expose:
       - "3001"
     healthcheck:
@@ -68,15 +128,16 @@ services:
     restart: unless-stopped
 
   web:
+    image: ${OLB_WEB_IMAGE:-olb-web:local}
     build:
       context: ../..
       dockerfile: olb-web/Dockerfile
       args:
         # Browser traffic goes through the gateway, not to an API replica.
-        NEXT_PUBLIC_API_URL: ${PUBLIC_ORIGIN:-http://localhost:8080}/api
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?run deploy/init-env.sh}
     environment:
-      # Server components also use the gateway so they reach any replica.
-      API_URL: http://gateway:8080/api
+      # Server components call a replica directly; TLS stays at the gateway.
+      API_URL: http://api:3001
     depends_on:
       api:
         condition: service_healthy
@@ -92,20 +153,31 @@ services:
 
   gateway:
     image: caddy:2-alpine
+    environment:
+      PUBLIC_HOST: ${PUBLIC_HOST:-localhost}
+      GATEWAY_HTTP_PORT: ${GATEWAY_HTTP_PORT:-9080}
+      GATEWAY_HTTPS_PORT: ${GATEWAY_HTTPS_PORT:-9443}
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${CADDYFILE:-./Caddyfile.internal}:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
     ports:
-      - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
+      - "${GATEWAY_BIND:-127.0.0.1}:${GATEWAY_HTTP_PORT:-9080}:${GATEWAY_HTTP_PORT:-9080}"
+      - "${GATEWAY_BIND:-127.0.0.1}:${GATEWAY_HTTPS_PORT:-9443}:${GATEWAY_HTTPS_PORT:-9443}"
     depends_on:
       api:
         condition: service_healthy
       web:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2019/config/ >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      start_period: 10s
+      retries: 5
     restart: unless-stopped
 
 volumes:
   olb-pgdata:
-
-networks:
-  default:
-    name: olb-scaled
+  caddy-data:
+  caddy-config:

@@ -1,0 +1,42 @@
+# Local HTTPS gateway: Caddy's internal CA for localhost, LAN or tailnet names.
+#
+#   docker compose -f deploy/docker-compose.scaled.yml up -d
+#
+# Trust the CA once per client:
+#   docker compose -f deploy/docker-compose.scaled.yml cp \
+#     gateway:/data/caddy/pki/authorities/local/root.crt ./deploy/caddy-root.crt
+#   curl --cacert deploy/caddy-root.crt https://localhost:9443/
+#
+# The API is reached at /api/* (the prefix is stripped); everything else is the
+# web app. SSE responses are never buffered. The explicit HTTP site redirects to
+# HTTPS with the configured port, so non-standard ports work too.
+{
+	http_port {$GATEWAY_HTTP_PORT:9080}
+	https_port {$GATEWAY_HTTPS_PORT:9443}
+	auto_https disable_redirects
+	admin 127.0.0.1:2019
+}
+
+http://{$PUBLIC_HOST:localhost}:{$GATEWAY_HTTP_PORT:9080} {
+	redir https://{$PUBLIC_HOST:localhost}:{$GATEWAY_HTTPS_PORT:9443}{uri} permanent
+}
+
+{$PUBLIC_HOST:localhost}:{$GATEWAY_HTTPS_PORT:9443} {
+	tls internal
+
+	header {
+		# HTTPS only: the plain-HTTP site answers with a redirect.
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
+	handle_path /api/* {
+		reverse_proxy api:3001 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+}

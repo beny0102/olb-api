@@ -88,6 +88,15 @@ jobs:
         working-directory: olb-api
         run: npm run lint
 
+      - name: Validate deploy package
+        working-directory: olb-api
+        run: |
+          for f in deploy/*.sh deploy/sql/*.sh; do bash -n "$f"; done
+          ./deploy/init-env.sh --profile basic --file /tmp/olb-basic.env
+          ./deploy/init-env.sh --profile scaled --file /tmp/olb-scaled.env
+          docker compose --env-file /tmp/olb-basic.env -f deploy/docker-compose.yml config -q
+          docker compose --env-file /tmp/olb-scaled.env -f deploy/docker-compose.scaled.yml config -q
+
       - name: Audit production dependencies
         working-directory: olb-api
         run: npm audit --omit=dev --audit-level=high

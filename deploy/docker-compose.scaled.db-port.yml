@@ -1,0 +1,14 @@
+# Opt-in operator port for the scaled package's Postgres.
+#
+# The canonical compose publishes no database port. Enable this overlay only for
+# a deliberate psql session and keep it on loopback:
+#
+#   docker compose -f deploy/docker-compose.scaled.yml \
+#     -f deploy/docker-compose.scaled.db-port.yml up -d
+#
+# POSTGRES_OPERATOR_PORT defaults to 55452 so it can run beside the basic
+# package's operator port.
+services:
+  db:
+    ports:
+      - "127.0.0.1:${POSTGRES_OPERATOR_PORT:-55452}:5432"

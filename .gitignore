@@ -6,4 +6,5 @@ deploy/backups/
 deploy/.setup-token
 deploy/run/
 deploy/logs/
+deploy/caddy-root.crt
 coverage/

@@ -1,0 +1,14 @@
+# Opt-in operator port for the basic package's Postgres.
+#
+# The canonical compose publishes no database port: the API, migrate, roles and
+# backup/restore paths run inside the compose network. Enable this overlay only
+# for a deliberate psql session and bind it to loopback:
+#
+#   docker compose -f deploy/docker-compose.yml \
+#     -f deploy/docker-compose.basic.db-port.yml up -d
+#
+# POSTGRES_OPERATOR_PORT defaults to 55451, matching the previous package.
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:${POSTGRES_OPERATOR_PORT:-55451}:5432"
