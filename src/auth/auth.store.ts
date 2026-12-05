@@ -2,6 +2,11 @@
 
 export type UserStatus = "active" | "disabled";
 export type ScopeType = "organization" | "competition" | "team_season";
+/**
+ * A membership role. Every role except `viewer` can write something;
+ * `viewer` is an authenticated read-only membership: it may read unredacted
+ * text as a member of the organization but is never a scoring role.
+ */
 export type Role =
   | "org_admin"
   | "competition_admin"

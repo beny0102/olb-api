@@ -907,7 +907,10 @@ a user checks every organization where they are an `org_admin`.
 
 `scopeType` is `organization`, `competition` or `team_season`; `role` is
 `org_admin`, `competition_admin`, `team_admin`, `scorer`, `verifier` or
-`viewer`. A membership scope must belong to the caller's organization
+`viewer`. `viewer` is an authenticated read-only membership: it grants no admin
+or scoring write, never appears in `scoringOrganizations`, and exists so an
+organization can give someone a login that reads unredacted event text without
+letting them score. A membership scope must belong to the caller's organization
 (competition → season → organization, team season → season → organization);
 a cross-organization scope answers `404`. A user created without memberships is
 not manageable by an `org_admin` (password reset, disable, unlock or a new
