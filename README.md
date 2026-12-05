@@ -127,6 +127,9 @@ Each API process caps concurrent SSE streams at `SSE_MAX_CONNECTIONS` (default
 500) and each client address at `SSE_MAX_PER_IP` (default 20); a heartbeat frame
 goes out every `SSE_HEARTBEAT_MS` (default 15000). A connection over the global
 cap gets `503`; an address over its own cap gets `429` with `Retry-After: 5`.
+The per-address bucket normalises an IPv6 client to its `/64` prefix and folds
+an IPv4-mapped IPv6 address (`::ffff:192.0.2.10`) back to IPv4, so one host
+cannot rotate interface identifiers to multiply its budget.
 The live viewer treats both as stream failures and falls back to 3-second
 polling (`src/components/live-game.tsx`), so a cap does not leave the page
 stalled. Probe a live game before raising the cap:
@@ -179,6 +182,14 @@ number of proxies that append to `X-Forwarded-For` in front of this process:
 `1` for a single gateway or reverse proxy, `2` when a CDN fronts that gateway.
 Leaving it unset while behind a proxy makes every request appear to come from
 the proxy, collapsing the login and SSE per-IP budgets onto one address.
+
+Express takes the socket address and then trusts the rightmost
+`TRUST_PROXY` entries of `X-Forwarded-For`; it does not trust the leftmost
+client-supplied value by itself. Count only proxies operated by the deployment:
+`1` for the compose Caddy gateway, `2` when a CDN fronts Caddy. If any path can
+reach the API without passing through that chain, keep `TRUST_PROXY=false`:
+otherwise a direct client can forge `X-Forwarded-For` and choose its login and
+SSE bucket.
 
 ## Observability
 
