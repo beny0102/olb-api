@@ -133,7 +133,7 @@ export class MemoryEventStore implements EventStore {
 
   async resolveProposal(id: string, status: ProposalStatus): Promise<ProposalRecord | null> {
     const record = this.proposals.get(id);
-    if (!record) return null;
+    if (!record || record.status !== "open") return null;
     const updated: ProposalRecord = { ...record, status };
     this.proposals.set(id, updated);
     return { ...updated };

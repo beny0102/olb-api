@@ -250,7 +250,7 @@ export class PostgresEventStore implements EventStore {
 
   async resolveProposal(id: string, status: ProposalStatus): Promise<ProposalRecord | null> {
     const { rows } = await this.pool.query<ProposalRow>(
-      `UPDATE proposals SET status = $2 WHERE id = $1
+      `UPDATE proposals SET status = $2 WHERE id = $1 AND status = 'open'
        RETURNING id, game_id, created_at, author, status, payload`,
       [id, status],
     );

@@ -1,5 +1,12 @@
-import { BadRequestException, Inject, Injectable, NotFoundException } from "@nestjs/common";
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from "@nestjs/common";
 import type { AuthContext } from "../auth/auth.service.js";
+import { isUuidV7 } from "../domain/uuid7.js";
 import { GameNotFoundError } from "../store/errors.js";
 import {
   EVENT_STORE,
@@ -13,7 +20,6 @@ const MAX_AUTHOR = 60;
 const PITCH_CALLS = ["B", "C", "S", "F", "T"] as const;
 const OUTCOME_CODES = ["out", "1B", "2B", "3B", "HR", "E", "FC"] as const;
 const STATUSES: ProposalStatus[] = ["open", "accepted", "rejected"];
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function assertObject(body: unknown): Record<string, unknown> {
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
@@ -113,8 +119,8 @@ export class ProposalsService {
   }
 
   async resolveProposal(gameId: string, id: string, body: unknown): Promise<ProposalRecord> {
-    // Guard Postgres against a malformed uuid before it reaches the query.
-    if (!UUID.test(id)) throw new NotFoundException(`proposal not found: ${id}`);
+    // Proposal ids are UUIDv7 like every other identifier the API issues.
+    if (!isUuidV7(id)) throw new NotFoundException(`proposal not found: ${id}`);
 
     const proposal = await this.store.getProposal(id);
     if (!proposal || proposal.gameId !== gameId) {
@@ -125,8 +131,17 @@ export class ProposalsService {
     // A retry after the first decision is idempotent: the stored status wins.
     if (proposal.status !== "open") return proposal;
 
+    // Conditional on status='open': two resolvers cannot both decide it.
     const resolved = await this.store.resolveProposal(id, status);
-    if (!resolved) throw new NotFoundException(`proposal not found: ${id}`);
-    return resolved;
+    if (resolved) return resolved;
+
+    const current = await this.store.getProposal(id);
+    if (!current || current.gameId !== gameId) {
+      throw new NotFoundException(`proposal not found: ${id}`);
+    }
+    // Another resolver won the race; its decision is the answer, exactly as
+    // for a retry that arrives after the first one.
+    if (current.status !== "open") return current;
+    throw new ConflictException("proposal changed while it was being resolved; retry");
   }
 }
