@@ -27,10 +27,12 @@ import {
 } from "./free-text.js";
 
 const MAX_SEARCH_RESULTS = 100;
+const MAX_SEARCH_OFFSET = 10_000;
 const MAX_SNIPPET = 160;
 const MAX_FIELDS_PER_REQUEST = 50;
 const SEARCH_WINDOW_MS = 60_000;
 const SEARCH_WINDOW_LIMIT = 30;
+const MAX_SEARCH_WINDOWS = 10_000;
 
 export interface CreateRedactionBody {
   fields: string[];
@@ -168,7 +170,10 @@ export class PrivacyService {
       throw new BadRequestException("q must be a string of at least 2 characters");
     }
     const safeLimit = Math.min(MAX_SEARCH_RESULTS, Math.max(1, Math.trunc(limit)));
-    const safeOffset = Math.max(0, Math.trunc(offset));
+    const safeOffset = Math.min(
+      MAX_SEARCH_OFFSET,
+      Math.max(0, Math.trunc(offset)),
+    );
     this.consumeSearch(auth.user.id);
 
     const organizationIds = [
@@ -228,6 +233,7 @@ export class PrivacyService {
 
   private consumeSearch(userId: string): void {
     const now = Date.now();
+    this.pruneSearchWindows(now);
     const window = this.searchWindows.get(userId);
     if (window === undefined || window.resetAt <= now) {
       this.searchWindows.set(userId, { count: 1, resetAt: now + SEARCH_WINDOW_MS });
@@ -240,6 +246,18 @@ export class PrivacyService {
       );
     }
     window.count += 1;
+  }
+
+  /** Expired windows are dropped, so the limiter map cannot grow forever. */
+  private pruneSearchWindows(now: number): void {
+    for (const [userId, window] of this.searchWindows) {
+      if (window.resetAt <= now) this.searchWindows.delete(userId);
+    }
+    while (this.searchWindows.size >= MAX_SEARCH_WINDOWS) {
+      const oldest = this.searchWindows.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      this.searchWindows.delete(oldest);
+    }
   }
 
   private async assertCanManageGame(auth: AuthContext, gameId: string): Promise<string> {

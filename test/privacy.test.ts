@@ -646,6 +646,11 @@ describe("free-text search", () => {
       metadata: { queryLength: 8, hits: expect.any(Number) },
     });
     expect(JSON.stringify(searches[0])).not.toContain("paginada");
+
+    await request(app.getHttpServer())
+      .get("/admin/free-text?q=paginada&offset=10001")
+      .set(bearer(adminToken))
+      .expect(200);
   });
 
   it("searches and redacts actor.id for organization admins", async () => {

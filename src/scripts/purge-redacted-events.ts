@@ -6,7 +6,7 @@ import type { StoredEvent } from "@olb/contract/domain";
 import { AuditLog } from "../audit/audit-log.service.js";
 import { PostgresAuditStore } from "../audit/audit.store.js";
 import { redactEventFields } from "../privacy/free-text.js";
-import { createPool } from "../store/pg.js";
+import { createPool, poolSslOptions } from "../store/pg.js";
 
 /**
  * Physical purge for ADR 0013 decision 6.
@@ -48,6 +48,19 @@ interface EventRow {
   body: StoredEvent;
 }
 
+const ACTOR_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
+
+/** Trims and validates the operator label used in purge audit rows. */
+export function normalizePurgeActor(value: string): string {
+  const actor = value.trim();
+  if (!ACTOR_PATTERN.test(actor)) {
+    throw new Error(
+      "--actor must be 1-64 characters of letters, digits, dot, underscore or dash",
+    );
+  }
+  return actor;
+}
+
 export async function purgeRedactedEvents(
   pool: pg.Pool,
   options: PurgeRedactedEventsOptions,
@@ -60,11 +73,7 @@ export async function purgeRedactedEvents(
   if (options.gameId !== undefined && !isUuidV7(options.gameId)) {
     throw new Error(`--game must be a UUIDv7, got "${options.gameId}"`);
   }
-  if (!/^[A-Za-z0-9._-]{1,64}$/.test(options.actor)) {
-    throw new Error(
-      "--actor must be 1-64 characters of letters, digits, dot, underscore or dash",
-    );
-  }
+  const actor = normalizePurgeActor(options.actor);
 
   const summary: PurgeRedactedEventsSummary = {
     gamesScanned: 0,
@@ -135,6 +144,10 @@ export async function purgeRedactedEvents(
   try {
     await client.query("BEGIN");
     await client.query(`SET LOCAL olb.event_purge = 'on'`);
+    // A purge is a short maintenance window, not an unbounded batch job.
+    // Bound waiting for locks and the total statement time on this client.
+    await client.query(`SET LOCAL lock_timeout = '10s'`);
+    await client.query(`SET LOCAL statement_timeout = '5min'`);
     // Resolve ownership in the same transaction and snapshot as the rewrite.
     // An org-less game is purged and audited with organization_id NULL: the
     // operator requested erasure for a game the catalog cannot attribute.
@@ -142,7 +155,15 @@ export async function purgeRedactedEvents(
       id: string;
       organization_id: string | null;
     }>(
-      `SELECT id, organization_id FROM games WHERE id = ANY($1::uuid[]) FOR UPDATE`,
+      `SELECT g.id,
+              COALESCE(g.organization_id, s.organization_id, cs.organization_id)
+                AS organization_id
+         FROM games g
+         LEFT JOIN seasons s ON s.id = g.season_id
+         LEFT JOIN competitions c ON c.id = g.competition_id
+         LEFT JOIN seasons cs ON cs.id = c.season_id
+        WHERE g.id = ANY($1::uuid[])
+        FOR UPDATE OF g`,
       [[...updatedByGame.keys()]],
     );
     const organizationByGame = new Map(
@@ -171,7 +192,7 @@ export async function purgeRedactedEvents(
         targetId: gameId,
         metadata: {
           events: eventCount,
-          actor: options.actor,
+          actor,
           organization: organizationByGame.get(gameId) ?? "none",
         },
       });
@@ -215,8 +236,19 @@ async function main(): Promise<void> {
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL is required");
   const options = parsePurgeArgs(process.argv.slice(2));
-  const actor = options.actor ?? userInfo().username;
-  const pool = createPool(url);
+  let actor: string;
+  try {
+    actor = normalizePurgeActor(options.actor ?? userInfo().username);
+  } catch (error) {
+    if (options.actor === undefined) {
+      throw new Error(
+        `the default OS username cannot be used as --actor; pass --actor <label> (${error instanceof Error ? error.message : String(error)})`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+  const pool = createPool(url, poolSslOptions());
   try {
     const summary = await purgeRedactedEvents(pool, { ...options, actor });
     const verb = options.dryRun ? "would purge" : "purged";
