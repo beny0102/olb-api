@@ -88,13 +88,25 @@ export class AuthService {
       throw new UnauthorizedException("invalid credentials");
     }
 
-    // A successful login upgrades a row written with older parameters. The
-    // login still succeeds if that write fails; the next one retries.
+    // A successful login upgrades a row written with older parameters. This
+    // is a compare-and-swap: if an admin reset the password between our read
+    // and this write, the old password must no longer mint a session.
     if (needsPasswordRehash(user.passwordHash)) {
+      let upgraded = true;
       try {
-        await this.store.setPasswordHash(user.id, await hashPassword(password));
+        upgraded = await this.store.setPasswordHashIfCurrent(
+          user.id,
+          user.passwordHash,
+          await hashPassword(password),
+        );
       } catch {
+        // An unavailable upgrade path must not lock out a valid login; the
+        // next successful login retries the write.
         this.logger.warn(`could not upgrade the password hash for user ${user.id}`);
+      }
+      if (!upgraded) {
+        this.logger.warn(`password changed during login for user ${user.id}`);
+        throw new UnauthorizedException("invalid credentials");
       }
     }
 
@@ -117,6 +129,11 @@ export class AuthService {
       user: toPublicUser(user),
       memberships: await this.store.listMemberships(user.id),
     };
+  }
+
+  /** Resolves the internal id for a failed-login audit line without exposing PII. */
+  async userIdForEmail(email: string): Promise<string | null> {
+    return (await this.store.getUserByEmail(normalizeEmail(email)))?.id ?? null;
   }
 
   async authenticate(

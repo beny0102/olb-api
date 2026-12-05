@@ -31,11 +31,11 @@ export async function findKnownDemoPasswordAccounts(
     KNOWN_DEMO_PASSWORDS.map(async (credential) => {
       const user = await store.getUserByEmail(credential.email);
       return user && (await verifyPassword(credential.password, user.passwordHash))
-        ? user.email
+        ? user.id
         : null;
     }),
   );
-  return matches.filter((email): email is string => email !== null);
+  return matches.filter((userId): userId is string => userId !== null);
 }
 
 export function demoPasswordStartupDecision(
@@ -93,13 +93,17 @@ export class DemoPasswordAuditService implements OnApplicationBootstrap {
     decision: Exclude<DemoPasswordDecision, "ok">,
   ): void {
     const message =
-      `known demo passwords are active for ${accounts.join(", ")}; ` +
+      `known demo passwords are active for ${accounts.length} account(s); ` +
       "change them before serving this database";
     if (decision === "refuse") {
       throw new Error(
         `${message}. Set ALLOW_KNOWN_DEMO_PASSWORDS=1 only to acknowledge the risk temporarily`,
       );
     }
-    this.logger.warn(message);
+    this.logger.warn({
+      event: "demo_password_audit",
+      accounts: accounts.length,
+      userIds: accounts,
+    });
   }
 }

@@ -209,6 +209,37 @@ export class MemoryAuthStore implements AuthStore {
     return true;
   }
 
+  async setPasswordHashIfCurrent(
+    userId: string,
+    expectedHash: string,
+    passwordHash: string,
+  ): Promise<boolean> {
+    const record = this.users.get(userId);
+    if (!record || record.passwordHash !== expectedHash) return false;
+    record.passwordHash = passwordHash;
+    return true;
+  }
+
+  /** The memory store is single-process; the callers' promise queue is enough. */
+  async lockOrganizationAdminMemberships(organizationId: string): Promise<void> {
+    void organizationId;
+  }
+
+  async countActiveOrganizationAdmins(organizationId: string): Promise<number> {
+    let count = 0;
+    for (const membership of this.memberships.values()) {
+      if (
+        membership.scopeType === "organization" &&
+        membership.scopeId === organizationId &&
+        membership.role === "org_admin" &&
+        this.users.get(membership.userId)?.status === "active"
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
   async ping(): Promise<void> {
     return;
   }

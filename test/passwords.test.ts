@@ -48,4 +48,26 @@ describe("password hashing", () => {
     await pending;
     expect(ticked).toBe(true);
   });
+
+  it("fails closed on malformed or oversized stored parameters", async () => {
+    const salt = "00".repeat(16);
+    const hash = "00".repeat(64);
+    const malformed = [
+      `scrypt$N=131073,r=8,p=1$${salt}$${hash}`,
+      `scrypt$N=2097152,r=8,p=1$${salt}$${hash}`,
+      `scrypt$N=131072,r=33,p=1$${salt}$${hash}`,
+      `scrypt$N=131072,r=8,p=33$${salt}$${hash}`,
+      `scrypt$N=131072,r=8,p=1$${salt}$${"00".repeat(32)}`,
+      `scrypt$N=131072,r=8,p=1$00$${hash}`,
+      `scrypt$131072,r=8,p=1$${salt}$${hash}`,
+    ];
+
+    const started = performance.now();
+    for (const stored of malformed) {
+      expect(await verifyPassword(PASSWORD, stored)).toBe(false);
+      expect(needsPasswordRehash(stored)).toBe(false);
+    }
+    // An invalid N must be rejected before allocating its scrypt memory.
+    expect(performance.now() - started).toBeLessThan(200);
+  });
 });

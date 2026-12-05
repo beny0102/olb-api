@@ -299,6 +299,41 @@ export class PostgresAuthStore implements AuthStore {
     return (rowCount ?? 0) > 0;
   }
 
+  async setPasswordHashIfCurrent(
+    userId: string,
+    expectedHash: string,
+    passwordHash: string,
+  ): Promise<boolean> {
+    const { rowCount } = await this.db.query(
+      `UPDATE users SET password_hash = $3
+        WHERE id = $1 AND password_hash = $2`,
+      [userId, expectedHash, passwordHash],
+    );
+    return (rowCount ?? 0) > 0;
+  }
+
+  async lockOrganizationAdminMemberships(organizationId: string): Promise<void> {
+    await this.db.query(
+      `SELECT id FROM memberships
+        WHERE scope_type = 'organization' AND scope_id = $1 AND role = 'org_admin'
+        ORDER BY id
+          FOR UPDATE`,
+      [organizationId],
+    );
+  }
+
+  async countActiveOrganizationAdmins(organizationId: string): Promise<number> {
+    const { rows } = await this.db.query<{ count: number }>(
+      `SELECT count(*)::int AS count
+         FROM memberships m
+         JOIN users u ON u.id = m.user_id
+        WHERE m.scope_type = 'organization' AND m.scope_id = $1
+          AND m.role = 'org_admin' AND u.status = 'active'`,
+      [organizationId],
+    );
+    return rows[0]?.count ?? 0;
+  }
+
   async ping(): Promise<void> {
     await this.db.query("SELECT 1");
   }

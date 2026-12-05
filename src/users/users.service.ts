@@ -200,9 +200,49 @@ export class UsersService {
       }
     }
 
+    const disabling = user.status === "active" && status === "disabled";
     let updated: UserRecord | null;
     try {
-      updated = await this.auth.updateUser({ ...user, name, email, status });
+      updated = await runStoreTransaction(
+        { auth: this.auth, league: this.league, pool: this.pool },
+        async (stores) => {
+          const current = await stores.auth.getUserById(user.id);
+          if (!current) return null;
+
+          if (disabling && current.status === "active") {
+            // A user can administer several organizations. Disabling the
+            // account must not strand any of them without an active admin.
+            const memberships = await stores.auth.listMemberships(current.id);
+            const organizationIds = [
+              ...new Set(
+                memberships
+                  .filter(
+                    (membership) =>
+                      membership.scopeType === "organization" &&
+                      membership.role === "org_admin",
+                  )
+                  .map((membership) => membership.scopeId),
+              ),
+            ].sort();
+            for (const managedOrganizationId of organizationIds) {
+              await stores.auth.lockOrganizationAdminMemberships(
+                managedOrganizationId,
+              );
+              const activeAdmins =
+                await stores.auth.countActiveOrganizationAdmins(
+                  managedOrganizationId,
+                );
+              if (activeAdmins <= 1) {
+                throw new ConflictException(
+                  "cannot disable the last active org_admin of an organization",
+                );
+              }
+            }
+          }
+
+          return stores.auth.updateUser({ ...current, name, email, status });
+        },
+      );
     } catch (error) {
       if (error instanceof DuplicateAuthRecordError) {
         throw new ConflictException("email already exists");
@@ -313,23 +353,33 @@ export class UsersService {
     );
 
     if (
-      membership.userId === auth.user.id &&
       membership.scopeType === "organization" &&
-      membership.scopeId === organizationId &&
       membership.role === "org_admin"
     ) {
-      const memberships = await this.auth.listMemberships(auth.user.id);
-      const orgAdmins = memberships.filter(
-        (row) =>
-          row.scopeType === "organization" &&
-          row.scopeId === organizationId &&
-          row.role === "org_admin",
+      return runStoreTransaction(
+        { auth: this.auth, league: this.league, pool: this.pool },
+        async (stores) => {
+          await stores.auth.lockOrganizationAdminMemberships(membership.scopeId);
+          const current = await stores.auth.getMembershipById(id);
+          if (!current) throw new NotFoundException(`membership ${id} not found`);
+
+          const user = await stores.auth.getUserById(current.userId);
+          if (user?.status === "active") {
+            const activeAdmins =
+              await stores.auth.countActiveOrganizationAdmins(current.scopeId);
+            if (activeAdmins <= 1) {
+              throw new ConflictException(
+                "cannot remove the last active org_admin of an organization",
+              );
+            }
+          }
+
+          if (!(await stores.auth.deleteMembership(id))) {
+            throw new NotFoundException(`membership ${id} not found`);
+          }
+          return { deleted: true };
+        },
       );
-      if (orgAdmins.length <= 1) {
-        throw new ConflictException(
-          "an admin cannot remove their own last org_admin membership",
-        );
-      }
     }
 
     if (!(await this.auth.deleteMembership(id))) {
@@ -365,9 +415,10 @@ export class UsersService {
   }
 
   /**
-   * A user is manageable when they already hold a scope in the caller's
-   * organization, or when they hold no membership at all (created here but
-   * not assigned yet). Users of another organization answer `404`.
+   * A user is manageable only when they already hold a scope in the caller's
+   * organization. A user with no membership is deliberately unmanageable: an
+   * org_admin of any organization could otherwise claim an orphan account by
+   * resetting its password. Users of another organization answer `404`.
    */
   private async requireManagedUser(
     organizationId: string,
@@ -378,8 +429,6 @@ export class UsersService {
     if (!user) throw new NotFoundException(`user ${userId} not found`);
 
     const memberships = await this.auth.listMemberships(user.id);
-    if (memberships.length === 0) return user;
-
     const scopeIds = new Set(await this.organizationScopeIds(organizationId));
     const belongs = memberships.some((membership) =>
       membership.scopeType === "organization"

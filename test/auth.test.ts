@@ -5,8 +5,9 @@ import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AppModule } from "../src/app.module.js";
 import { seedAuth, SEED_AUTH_EMAILS } from "../src/auth/auth-seed.js";
-import { hashToken } from "../src/auth/auth.service.js";
+import { AuthService, hashToken } from "../src/auth/auth.service.js";
 import { AUTH_STORE, type AuthStore } from "../src/auth/auth.store.js";
+import { MemoryAuthStore } from "../src/auth/memory-auth.store.js";
 import { hashPassword } from "../src/auth/passwords.js";
 import { GameNotFoundFilter } from "../src/filters/game-not-found.filter.js";
 import { seedLeague } from "../src/scripts/league-seed.js";
@@ -250,5 +251,62 @@ describe("guarded auth endpoints", () => {
     expect(await authStore.listMemberships(admin!.id)).toHaveLength(
       membershipsBefore.length,
     );
+  });
+});
+
+describe("login-time password rehash", () => {
+  it("fails the login when a concurrent reset wins the compare-and-swap", async () => {
+    class RacingAuthStore extends MemoryAuthStore {
+      concurrentHash = "";
+      override async setPasswordHashIfCurrent(
+        userId: string,
+        expectedHash: string,
+        passwordHash: string,
+      ): Promise<boolean> {
+        this.concurrentHash = await hashPassword("concurrent-reset-password-1");
+        await super.setPasswordHash(userId, this.concurrentHash);
+        return super.setPasswordHashIfCurrent(
+          userId,
+          expectedHash,
+          passwordHash,
+        );
+      }
+    }
+
+    const store = new RacingAuthStore();
+    const email = "rehash-race@liga-metropolitana.olb";
+    const password = "rehash-race-password-1";
+    const salt = randomBytes(16);
+    const legacy =
+      `scrypt$${salt.toString("hex")}` +
+      `$${scryptSync(password, salt, 64).toString("hex")}`;
+    const user = await store.createUser({
+      id: "0192f3d0-0000-7002-8000-000000000097",
+      email,
+      name: "Rehash Race",
+      passwordHash: legacy,
+      status: "active",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    let sessionsCreated = 0;
+    const createSession = store.createSession.bind(store);
+    store.createSession = async (input) => {
+      sessionsCreated += 1;
+      return createSession(input);
+    };
+
+    const service = new AuthService(store);
+    await expect(service.login({ email, password })).rejects.toMatchObject({
+      status: 401,
+      message: "invalid credentials",
+    });
+    expect(sessionsCreated).toBe(0);
+    expect((await store.getUserById(user.id))?.passwordHash).toBe(
+      store.concurrentHash,
+    );
+    await expect(service.login({ email, password: password })).rejects.toMatchObject({
+      status: 401,
+    });
   });
 });

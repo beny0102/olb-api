@@ -10,12 +10,13 @@ import { MemoryAuthStore } from "../src/auth/memory-auth.store.js";
 import { hashPassword } from "../src/auth/passwords.js";
 
 const ENV_KEYS = ["NODE_ENV", "ALLOW_KNOWN_DEMO_PASSWORDS"] as const;
+const KNOWN_USER_ID = "0192f3d0-0000-7030-8000-000000000001";
 const originalEnv = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
 
 async function storeWithKnownPassword(email = SEED_AUTH_EMAILS[0]) {
   const store = new MemoryAuthStore();
   await store.createUser({
-    id: "0192f3d0-0000-7030-8000-000000000001",
+    id: KNOWN_USER_ID,
     email,
     name: "Demo Admin",
     passwordHash: await hashPassword("olb-demo-admin"),
@@ -35,14 +36,14 @@ afterEach(() => {
 });
 
 describe("known demo password audit", () => {
-  it("returns only existing accounts whose hash matches the old demo passwords", async () => {
+  it("returns the ids of existing accounts whose hash matches the old demo passwords", async () => {
     const store = await storeWithKnownPassword();
-    expect(await findKnownDemoPasswordAccounts(store)).toEqual([SEED_AUTH_EMAILS[0]]);
+    expect(await findKnownDemoPasswordAccounts(store)).toEqual([KNOWN_USER_ID]);
     expect(await findKnownDemoPasswordAccounts(new MemoryAuthStore())).toEqual([]);
   });
 
   it("refuses production unless explicitly acknowledged and warns otherwise", () => {
-    const accounts = [SEED_AUTH_EMAILS[0]];
+    const accounts = [KNOWN_USER_ID];
     expect(demoPasswordStartupDecision([], { NODE_ENV: "production" })).toBe("ok");
     expect(demoPasswordStartupDecision(accounts, { NODE_ENV: "production" })).toBe(
       "refuse",
@@ -77,6 +78,11 @@ describe("known demo password audit", () => {
     await expect(
       new DemoPasswordAuditService(store).onApplicationBootstrap(),
     ).resolves.toBeUndefined();
-    expect(warning).toHaveBeenCalledWith(expect.stringContaining(SEED_AUTH_EMAILS[0]));
+    expect(warning).toHaveBeenCalledWith({
+      event: "demo_password_audit",
+      accounts: 1,
+      userIds: [KNOWN_USER_ID],
+    });
+    expect(JSON.stringify(warning.mock.calls)).not.toContain(SEED_AUTH_EMAILS[0]);
   });
 });

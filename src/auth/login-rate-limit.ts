@@ -133,8 +133,9 @@ export class LoginRateLimiter implements LoginRateLimiterContract {
   }
 
   async recordSuccess(ip: string, email: string): Promise<void> {
+    // The per-address budget intentionally survives a success: otherwise an
+    // attacker who knows one valid account could reset an IP spraying budget.
     this.identities.delete(this.identityKey(ip, email));
-    this.addresses.delete(ip);
     this.accounts.delete(normalizeEmail(email));
   }
 
@@ -312,10 +313,10 @@ export class RedisLoginRateLimiter implements LoginRateLimiterContract, OnModule
   }
 
   async recordSuccess(ip: string, email: string): Promise<void> {
+    // Keep the address bucket: a success must not reset an IP spraying budget.
     await this.withRedis(() =>
       this.client.del([
         this.identityKey(ip, email),
-        this.addressKey(ip),
         this.accountKey(email),
         this.blockKey(email),
       ]),

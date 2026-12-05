@@ -32,7 +32,7 @@ describe("login rate limiter", () => {
     ).resolves.toBeUndefined();
   });
 
-  it("clears the identity and address buckets on success", async () => {
+  it("clears the identity bucket but keeps the address budget on success", async () => {
     const limiter = new LoginRateLimiter();
     for (let attempt = 0; attempt < 4; attempt += 1) {
       await limiter.recordFailure("127.0.0.1", "player@example.test");
@@ -42,6 +42,15 @@ describe("login rate limiter", () => {
     await expect(
       limiter.assertAllowed("127.0.0.1", "player@example.test"),
     ).resolves.toBeUndefined();
+
+    // Twenty-six more accounts from the same address reach the per-IP cap.
+    // The success above must not have erased that spraying budget.
+    for (let attempt = 0; attempt < 26; attempt += 1) {
+      await limiter.recordFailure("127.0.0.1", `spray${attempt}@example.test`);
+    }
+    await expect(
+      limiter.assertAllowed("127.0.0.1", "one-more@example.test"),
+    ).rejects.toBeInstanceOf(HttpException);
   });
 
   it("limits a single address across different emails", async () => {

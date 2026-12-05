@@ -89,11 +89,19 @@ describe("admin account unlock", () => {
         .send({ email: EMAIL, password: "wrong-password" })
         .expect(401);
     }
-    expect(
-      warn.mock.calls.some(([message]) =>
-        String(message).startsWith(`login lockout account=${EMAIL} `),
-      ),
-    ).toBe(true);
+    const lockout = warn.mock.calls.find(
+      ([message]) =>
+        typeof message === "object" &&
+        message !== null &&
+        (message as { event?: string }).event === "login_lockout",
+    );
+    expect(lockout?.[0]).toMatchObject({
+      event: "login_lockout",
+      userId,
+      ipPrefix: "127.0.0.0/24",
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(EMAIL);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("127.0.0.1");
     warn.mockRestore();
 
     await request(app.getHttpServer())
