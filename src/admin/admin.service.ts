@@ -531,10 +531,12 @@ export class AdminService {
       hasTeamRole(auth, teamSeason.id, ["team_admin", "scorer"]);
     return {
       teamSeason,
-      roster: canSeeNames
-        ? roster
-        : roster.map((entry) => ({ ...entry, firstName: "", lastName: "" })),
-      identified: canSeeNames,
+      roster: roster.map((entry) =>
+        canSeeNames || entry.namePublic
+          ? entry
+          : { ...entry, firstName: "", lastName: "" },
+      ),
+      identified: canSeeNames || roster.every((entry) => entry.namePublic),
     };
   }
 

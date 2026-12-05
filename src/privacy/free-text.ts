@@ -1,7 +1,8 @@
 import type { Event } from "@olb/contract/types";
+import { REDACTED_TEXT } from "./constants.js";
+import { maskUnknownEventFields } from "./event-schema.js";
 
-/** Placeholder kept valid by every free-text field of the event contract. */
-export const REDACTED_TEXT = "[redacted]";
+export { REDACTED_TEXT } from "./constants.js";
 
 /**
  * Fields that may carry person-level free text, keyed by event type. Paths are
@@ -45,6 +46,13 @@ export function projectEvent(event: Event, options: ProjectionOptions): Event {
   }
 
   const projected = structuredClone(event) as unknown as Record<string, unknown>;
+  if (options.maskAll) {
+    maskUnknownEventFields(projected as unknown as Event);
+    const actor = projected.actor;
+    if (typeof actor === "object" && actor !== null) {
+      (actor as Record<string, unknown>).id = REDACTED_TEXT;
+    }
+  }
   const explicit = options.redactedFields ?? new Set<string>();
   for (const fieldPath of freeTextFields(event.type)) {
     if (!options.maskAll && !explicit.has(fieldPath)) continue;
@@ -110,6 +118,11 @@ function collectValues(node: unknown, tokens: readonly string[], values: string[
   const [head, ...rest] = tokens;
   if (head === undefined) {
     if (typeof node === "string") values.push(node);
+    else if (Array.isArray(node)) {
+      for (const item of node) {
+        if (typeof item === "string") values.push(item);
+      }
+    }
     return;
   }
   if (node === null || typeof node !== "object") return;

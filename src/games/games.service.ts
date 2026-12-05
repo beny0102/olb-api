@@ -318,7 +318,7 @@ export class GamesService {
     auth: AuthContext | null,
     id: string,
     fromSeq: number,
-  ): Promise<Event[]> {
+  ): Promise<{ events: Event[]; projection: "full" | "redacted" }> {
     const events = await this.listEvents(id, fromSeq);
     return this.privacy.projectEventsForAudience(auth, id, events);
   }

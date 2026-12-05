@@ -52,7 +52,7 @@ export class PrivacyService {
     auth: AuthContext | null,
     gameId: string,
     events: readonly Event[],
-  ): Promise<Event[]> {
+  ): Promise<{ events: Event[]; projection: "full" | "redacted" }> {
     const redactions = await this.events.listRedactions(gameId);
     const byEvent = new Map<string, Set<string>>();
     for (const redaction of redactions) {
@@ -62,12 +62,16 @@ export class PrivacyService {
     }
 
     const canSee = await this.access.canSeePrivateText(auth, gameId);
-    return events.map((event) =>
-      projectEvent(event, {
-        maskAll: !canSee,
-        redactedFields: byEvent.get(event.id) ?? new Set<string>(),
-      }),
-    );
+    const redacted = !canSee || events.some((event) => byEvent.has(event.id));
+    return {
+      events: events.map((event) =>
+        projectEvent(event, {
+          maskAll: !canSee,
+          redactedFields: byEvent.get(event.id) ?? new Set<string>(),
+        }),
+      ),
+      projection: redacted ? "redacted" : "full",
+    };
   }
 
   async createRedactions(

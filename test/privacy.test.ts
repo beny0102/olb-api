@@ -175,6 +175,77 @@ describe("free-text projection", () => {
     });
   });
 
+  it("masks unknown payload and envelope strings for outside audiences", async () => {
+    const gameId = await createGame();
+    await startGame(gameId);
+    const note = await append(gameId, {
+      type: "note",
+      source: "human",
+      actor: { kind: "user", id: "Ana Pérez" },
+      contact: "ana@example.test",
+      payload: {
+        text: "Ana Pérez",
+        tags: ["family"],
+        customName: "Ana Pérez",
+        customTags: ["family", "minor"],
+        customCount: 3,
+      },
+    });
+
+    const anonymous = await events(gameId);
+    const projected = noteOf(anonymous);
+    expect(projected).toMatchObject({
+      actor: { kind: "user", id: REDACTED_TEXT },
+      contact: REDACTED_TEXT,
+    });
+    expect(projected.payload).toMatchObject({
+      text: REDACTED_TEXT,
+      tags: [],
+      customName: REDACTED_TEXT,
+      customTags: [],
+      customCount: 3,
+    });
+    for (const event of anonymous) expect(() => parseEvent(event)).not.toThrow();
+
+    const member = noteOf(await events(gameId, adminToken));
+    expect(member).toMatchObject({
+      actor: { kind: "user", id: "Ana Pérez" },
+      contact: "ana@example.test",
+    });
+    expect(member.payload).toMatchObject({
+      customName: "Ana Pérez",
+      customTags: ["family", "minor"],
+      customCount: 3,
+    });
+    expect(member.id).toBe(note.id);
+  });
+
+  it("answers 401 for an invalid token and reports the projection header", async () => {
+    const gameId = await createGame();
+    await startGame(gameId);
+    await appendNote(gameId, "Ana Pérez");
+
+    await request(app.getHttpServer())
+      .get(`/games/${gameId}/events`)
+      .set("authorization", "Bearer not-a-real-token")
+      .expect(401);
+    await request(app.getHttpServer())
+      .get(`/games/${gameId}/events`)
+      .set("authorization", "Basic abc")
+      .expect(401);
+
+    const anonymous = await request(app.getHttpServer())
+      .get(`/games/${gameId}/events`)
+      .expect(200);
+    expect(anonymous.headers["x-olb-projection"]).toBe("redacted");
+
+    const member = await request(app.getHttpServer())
+      .get(`/games/${gameId}/events`)
+      .set(bearer(adminToken))
+      .expect(200);
+    expect(member.headers["x-olb-projection"]).toBe("full");
+  });
+
   it("masks every whitelisted field and still parses as an event", async () => {
     const gameId = await createGame();
     const batter = "0192f3d0-0000-7000-8000-000000009001";
@@ -459,6 +530,25 @@ describe("free-text search", () => {
       .expect(200);
     expect(after.body.items).toEqual([]);
   });
+
+  it("finds text inside note tags", async () => {
+    const gameId = await createGame();
+    await startGame(gameId);
+    const note = await appendNote(gameId, "sin nombre", ["Tigre del Norte"]);
+
+    const found = await request(app.getHttpServer())
+      .get("/admin/free-text?q=tigre%20del%20norte")
+      .set(bearer(adminToken))
+      .expect(200);
+    expect(found.body.items).toContainEqual({
+      gameId,
+      eventId: note.id,
+      seq: note.seq,
+      type: "note",
+      field: "note.tags",
+      snippet: "Tigre del Norte",
+    });
+  });
 });
 
 describe("admin roster privacy", () => {
@@ -490,6 +580,39 @@ describe("admin roster privacy", () => {
       expect(masked.body.roster[0].lastName).toBe("");
       expect(masked.body.roster[0].displayName).not.toBe("");
     }
+  });
+
+  it("keeps public names visible in a mixed roster", async () => {
+    const league = app.get<LeagueStore>(LEAGUE_STORE);
+    const teamSeasonId = SEED_TEAM_SEASON_IDS[0];
+    const roster = await league.listRoster(teamSeasonId);
+    const publicEntry = roster[roster.length - 1]!;
+    const privateEntry = roster[0]!;
+    const player = await league.getPlayer(publicEntry.playerId);
+    await league.updatePlayer({ ...player!, namePublic: true });
+
+    const masked = await request(app.getHttpServer())
+      .get(`/admin/team-seasons/${teamSeasonId}`)
+      .set(bearer(norteToken))
+      .expect(200);
+    expect(masked.body.identified).toBe(false);
+
+    const visible = masked.body.roster.find(
+      (entry: { playerId: string }) => entry.playerId === publicEntry.playerId,
+    );
+    const hidden = masked.body.roster.find(
+      (entry: { playerId: string }) => entry.playerId === privateEntry.playerId,
+    );
+    expect(visible.firstName).not.toBe("");
+    expect(visible.lastName).not.toBe("");
+    expect(hidden.firstName).toBe("");
+    expect(hidden.lastName).toBe("");
+
+    const admin = await request(app.getHttpServer())
+      .get(`/admin/team-seasons/${teamSeasonId}`)
+      .set(bearer(adminToken))
+      .expect(200);
+    expect(admin.body.identified).toBe(true);
   });
 });
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveCorsOrigins } from "../src/cors.js";
+import { CORS_EXPOSED_HEADERS, resolveCorsOrigins } from "../src/cors.js";
 
 describe("CORS allowlist", () => {
   it("defaults to local development origins outside production", () => {
@@ -13,6 +13,10 @@ describe("CORS allowlist", () => {
     expect(() => resolveCorsOrigins({ NODE_ENV: "production" })).toThrow(
       /CORS_ORIGIN is required in production/,
     );
+  });
+
+  it("exposes the projection header to browser clients", () => {
+    expect(CORS_EXPOSED_HEADERS).toContain("X-OLB-Projection");
   });
 
   it("parses a trimmed comma-separated allowlist", () => {

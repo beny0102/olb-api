@@ -1,5 +1,8 @@
 const LOCAL_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000"] as const;
 
+/** Response headers that browser clients may read across origins. */
+export const CORS_EXPOSED_HEADERS = ["X-OLB-Projection"] as const;
+
 /**
  * Resolves the CORS allowlist. A wildcard would reflect any origin, so the
  * API only accepts explicit origins and fails closed when production starts

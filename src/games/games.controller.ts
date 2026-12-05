@@ -10,6 +10,7 @@ import {
   Req,
   Res,
   Sse,
+  UnauthorizedException,
   UseGuards,
   type MessageEvent,
 } from "@nestjs/common";
@@ -94,12 +95,21 @@ export class GamesController {
   @Get(":id/events")
   async events(
     @Req() request: AuthenticatedRequest,
+    @Res({ passthrough: true }) response: Response,
     @Param("id") id: string,
     @Query("fromSeq") fromSeq?: string,
   ) {
-    const token = bearerToken(request.headers.authorization);
-    const auth = token === null ? null : await this.auth.authenticate(token);
-    return this.games.listEventsForViewer(auth, id, parseFromSeq(fromSeq));
+    let auth: AuthContext | null = null;
+    if (request.headers.authorization !== undefined) {
+      const token = bearerToken(request.headers.authorization);
+      if (token === null) throw new UnauthorizedException("invalid bearer token");
+      auth = await this.auth.authenticate(token);
+      if (auth === null) throw new UnauthorizedException("invalid bearer token");
+    }
+
+    const result = await this.games.listEventsForViewer(auth, id, parseFromSeq(fromSeq));
+    response.setHeader("X-OLB-Projection", result.projection);
+    return result.events;
   }
 
   @Sse(":id/stream")
