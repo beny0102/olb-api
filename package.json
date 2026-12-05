@@ -25,7 +25,8 @@
     "setup": "npm run build && node dist/scripts/setup.js",
     "league:export": "npm run build && node dist/scripts/league-export.js",
     "league:import": "npm run build && node dist/scripts/league-import.js",
-    "games:claim": "npm run build && node dist/scripts/claim-game.js"
+    "games:claim": "npm run build && node dist/scripts/claim-game.js",
+    "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
     "@nestjs/common": "^11.2.12",
