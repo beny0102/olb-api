@@ -110,4 +110,45 @@ describe.skipIf(!redisUrl)("redis realtime and login limits", () => {
       await second.stop().catch(() => undefined);
     }
   });
+
+  it("shares the per-account backoff across addresses and limiters", async () => {
+    const options = {
+      windowMs: 60_000,
+      maxPerIdentity: 100,
+      maxPerIp: 100,
+      maxPerAccount: 2,
+      accountBackoffMs: 1_000,
+    };
+    const first = new RedisLoginRateLimiter(redisUrl!, options);
+    const second = new RedisLoginRateLimiter(redisUrl!, options);
+    const email = `redis-account-${Date.now()}@example.test`;
+
+    try {
+      await first.start();
+      await second.start();
+
+      await first.recordFailure("198.51.100.11", email);
+      await first.recordFailure("198.51.100.12", email);
+
+      let blocked: unknown;
+      try {
+        await second.assertAllowed("198.51.100.13", email);
+      } catch (error) {
+        blocked = error;
+      }
+      expect(blocked).toBeInstanceOf(HttpException);
+      expect((blocked as HttpException).getResponse()).toMatchObject({
+        statusCode: 429,
+        retryAfterSeconds: 1,
+      });
+
+      await second.recordSuccess("198.51.100.13", email);
+      await expect(
+        second.assertAllowed("198.51.100.14", email),
+      ).resolves.toBeUndefined();
+    } finally {
+      await first.stop().catch(() => undefined);
+      await second.stop().catch(() => undefined);
+    }
+  });
 });

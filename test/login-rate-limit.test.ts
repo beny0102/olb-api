@@ -54,4 +54,49 @@ describe("login rate limiter", () => {
       limiter.assertAllowed("127.0.0.1", "another@example.test"),
     ).rejects.toBeInstanceOf(HttpException);
   });
+
+  it("blocks one account across addresses and doubles its cooldown", async () => {
+    const limiter = new LoginRateLimiter({
+      maxPerAccount: 2,
+      accountBackoffMs: 1_000,
+    });
+    const email = "victim@example.test";
+    const now = 1_000_000;
+
+    await limiter.recordFailure("198.51.100.1", email, now);
+    await limiter.recordFailure("198.51.100.2", email, now);
+
+    const first = await limiter
+      .assertAllowed("198.51.100.3", email, now + 1)
+      .catch((error: unknown) => error);
+    expect(first).toBeInstanceOf(HttpException);
+    expect((first as HttpException).getResponse()).toMatchObject({
+      statusCode: 429,
+      retryAfterSeconds: 1,
+    });
+
+    await expect(
+      limiter.assertAllowed("198.51.100.3", email, now + 1_001),
+    ).resolves.toBeUndefined();
+
+    await limiter.recordFailure("198.51.100.4", email, now + 1_001);
+    const second = await limiter
+      .assertAllowed("198.51.100.5", email, now + 1_002)
+      .catch((error: unknown) => error);
+    expect((second as HttpException).getResponse()).toMatchObject({
+      retryAfterSeconds: 2,
+    });
+  });
+
+  it("clears the per-account bucket on a successful login", async () => {
+    const limiter = new LoginRateLimiter({ maxPerAccount: 2 });
+    const email = "player@example.test";
+    await limiter.recordFailure("198.51.100.1", email);
+    await limiter.recordFailure("198.51.100.2", email);
+    await limiter.recordSuccess("198.51.100.1", email);
+
+    await expect(
+      limiter.assertAllowed("198.51.100.3", email),
+    ).resolves.toBeUndefined();
+  });
 });

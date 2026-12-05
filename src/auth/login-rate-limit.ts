@@ -15,10 +15,18 @@ interface Bucket {
   resetAt: number;
 }
 
+interface AccountBucket extends Bucket {
+  blockedUntil: number;
+}
+
 export interface LoginRateLimitOptions {
   windowMs?: number;
   maxPerIdentity?: number;
   maxPerIp?: number;
+  /** Failed attempts before the email-only bucket starts backing off. */
+  maxPerAccount?: number;
+  /** First account cooldown; doubles with every additional failure. */
+  accountBackoffMs?: number;
 }
 
 export interface LoginRateLimiterContract {
@@ -34,6 +42,8 @@ export interface LoginRateLimiterContract {
 const DEFAULT_WINDOW_MS = 15 * 60 * 1000;
 const DEFAULT_MAX_PER_IDENTITY = 5;
 const DEFAULT_MAX_PER_IP = 30;
+const DEFAULT_MAX_PER_ACCOUNT = 5;
+const DEFAULT_ACCOUNT_BACKOFF_MS = 30 * 1000;
 const PRUNE_EVERY = 1000;
 const REDIS_PREFIX = "olb:login";
 const REDIS_COMMAND_TIMEOUT_MS = 1_500;
@@ -69,15 +79,20 @@ export class LoginRateLimiter implements LoginRateLimiterContract {
   readonly kind = "memory" as const;
   private readonly identities = new Map<string, Bucket>();
   private readonly addresses = new Map<string, Bucket>();
+  private readonly accounts = new Map<string, AccountBucket>();
   private readonly windowMs: number;
   private readonly maxPerIdentity: number;
   private readonly maxPerIp: number;
+  private readonly maxPerAccount: number;
+  private readonly accountBackoffMs: number;
   private failures = 0;
 
   constructor(options: LoginRateLimitOptions = {}) {
     this.windowMs = options.windowMs ?? DEFAULT_WINDOW_MS;
     this.maxPerIdentity = options.maxPerIdentity ?? DEFAULT_MAX_PER_IDENTITY;
     this.maxPerIp = options.maxPerIp ?? DEFAULT_MAX_PER_IP;
+    this.maxPerAccount = options.maxPerAccount ?? DEFAULT_MAX_PER_ACCOUNT;
+    this.accountBackoffMs = options.accountBackoffMs ?? DEFAULT_ACCOUNT_BACKOFF_MS;
   }
 
   async start(): Promise<void> {}
@@ -95,11 +110,16 @@ export class LoginRateLimiter implements LoginRateLimiterContract {
     if (address && address.resetAt > now && address.count >= this.maxPerIp) {
       throw tooMany(address.resetAt - now);
     }
+    const account = this.accounts.get(normalizeEmail(email));
+    if (account && account.blockedUntil > now) {
+      throw tooMany(account.blockedUntil - now);
+    }
   }
 
   async recordFailure(ip: string, email: string, now = Date.now()): Promise<void> {
     this.increment(this.identities, this.identityKey(ip, email), now);
     this.increment(this.addresses, ip, now);
+    this.incrementAccount(normalizeEmail(email), now);
     this.failures += 1;
     // Arbitrary emails would otherwise grow the identity map forever. Pruning
     // expired buckets keeps memory proportional to the active window.
@@ -109,6 +129,7 @@ export class LoginRateLimiter implements LoginRateLimiterContract {
   async recordSuccess(ip: string, email: string): Promise<void> {
     this.identities.delete(this.identityKey(ip, email));
     this.addresses.delete(ip);
+    this.accounts.delete(normalizeEmail(email));
   }
 
   async health(): Promise<boolean> {
@@ -130,10 +151,29 @@ export class LoginRateLimiter implements LoginRateLimiterContract {
     current.count += 1;
   }
 
+  private incrementAccount(email: string, now: number): void {
+    const current = this.accounts.get(email);
+    const bucket: AccountBucket =
+      !current || current.resetAt <= now
+        ? { count: 0, resetAt: now + this.windowMs, blockedUntil: 0 }
+        : current;
+    bucket.count += 1;
+    if (bucket.count >= this.maxPerAccount) {
+      const exponent = bucket.count - this.maxPerAccount;
+      const delay = Math.min(
+        this.windowMs,
+        this.accountBackoffMs * 2 ** exponent,
+      );
+      bucket.blockedUntil = Math.max(bucket.blockedUntil, now + delay);
+    }
+    this.accounts.set(email, bucket);
+  }
+
   private prune(now: number): void {
-    for (const map of [this.identities, this.addresses]) {
+    for (const map of [this.identities, this.addresses, this.accounts]) {
       for (const [key, bucket] of map) {
-        if (bucket.resetAt <= now) map.delete(key);
+        const blockedUntil = (bucket as AccountBucket).blockedUntil ?? 0;
+        if (bucket.resetAt <= now && blockedUntil <= now) map.delete(key);
       }
     }
   }
@@ -148,7 +188,22 @@ local address = redis.call('INCR', KEYS[2])
 if address == 1 then
   redis.call('PEXPIRE', KEYS[2], ARGV[1])
 end
-return {identity, address}
+local account = redis.call('INCR', KEYS[3])
+if account == 1 then
+  redis.call('PEXPIRE', KEYS[3], ARGV[1])
+end
+if account >= tonumber(ARGV[2]) then
+  local exponent = account - tonumber(ARGV[2])
+  local delay = tonumber(ARGV[3]) * (2 ^ exponent)
+  if delay > tonumber(ARGV[1]) then
+    delay = tonumber(ARGV[1])
+  end
+  local current = redis.call('PTTL', KEYS[4])
+  if current < delay then
+    redis.call('SET', KEYS[4], '1', 'PX', math.floor(delay))
+  end
+end
+return {identity, address, account}
 `;
 
 /**
@@ -166,12 +221,16 @@ export class RedisLoginRateLimiter implements LoginRateLimiterContract, OnModule
   private readonly windowMs: number;
   private readonly maxPerIdentity: number;
   private readonly maxPerIp: number;
+  private readonly maxPerAccount: number;
+  private readonly accountBackoffMs: number;
   private started = false;
 
   constructor(url: string, options: LoginRateLimitOptions = {}) {
     this.windowMs = options.windowMs ?? DEFAULT_WINDOW_MS;
     this.maxPerIdentity = options.maxPerIdentity ?? DEFAULT_MAX_PER_IDENTITY;
     this.maxPerIp = options.maxPerIp ?? DEFAULT_MAX_PER_IP;
+    this.maxPerAccount = options.maxPerAccount ?? DEFAULT_MAX_PER_ACCOUNT;
+    this.accountBackoffMs = options.accountBackoffMs ?? DEFAULT_ACCOUNT_BACKOFF_MS;
     this.client = createClient({ url, disableOfflineQueue: true });
     this.client.on("error", (error: unknown) => {
       this.logger.warn(`redis login limiter: ${errorMessage(error)}`);
@@ -195,8 +254,9 @@ export class RedisLoginRateLimiter implements LoginRateLimiterContract, OnModule
   ): Promise<void> {
     const identityKey = this.identityKey(ip, email);
     const addressKey = this.addressKey(ip);
-    const [identityValue, addressValue] = await this.withRedis(() =>
-      this.client.mGet([identityKey, addressKey]),
+    const blockKey = this.blockKey(email);
+    const [identityValue, addressValue, blockValue] = await this.withRedis(() =>
+      this.client.mGet([identityKey, addressKey, blockKey]),
     );
 
     const identity = Number(identityValue ?? 0);
@@ -207,6 +267,9 @@ export class RedisLoginRateLimiter implements LoginRateLimiterContract, OnModule
     if (address >= this.maxPerIp) {
       throw tooMany(await this.retryAfter(addressKey));
     }
+    if (blockValue !== null) {
+      throw tooMany(await this.retryAfter(blockKey));
+    }
   }
 
   async recordFailure(
@@ -216,15 +279,29 @@ export class RedisLoginRateLimiter implements LoginRateLimiterContract, OnModule
   ): Promise<void> {
     await this.withRedis(() =>
       this.client.eval(INCREMENT_SCRIPT, {
-        keys: [this.identityKey(ip, email), this.addressKey(ip)],
-        arguments: [String(this.windowMs)],
+        keys: [
+          this.identityKey(ip, email),
+          this.addressKey(ip),
+          this.accountKey(email),
+          this.blockKey(email),
+        ],
+        arguments: [
+          String(this.windowMs),
+          String(this.maxPerAccount),
+          String(this.accountBackoffMs),
+        ],
       }),
     );
   }
 
   async recordSuccess(ip: string, email: string): Promise<void> {
     await this.withRedis(() =>
-      this.client.del([this.identityKey(ip, email), this.addressKey(ip)]),
+      this.client.del([
+        this.identityKey(ip, email),
+        this.addressKey(ip),
+        this.accountKey(email),
+        this.blockKey(email),
+      ]),
     );
   }
 
@@ -249,6 +326,14 @@ export class RedisLoginRateLimiter implements LoginRateLimiterContract, OnModule
 
   private addressKey(ip: string): string {
     return `${REDIS_PREFIX}:address:${digest(ip)}`;
+  }
+
+  private accountKey(email: string): string {
+    return `${REDIS_PREFIX}:account:${digest(normalizeEmail(email))}`;
+  }
+
+  private blockKey(email: string): string {
+    return `${REDIS_PREFIX}:block:${digest(normalizeEmail(email))}`;
   }
 
   private async retryAfter(key: string): Promise<number> {
