@@ -380,6 +380,35 @@ export class MemoryLeagueStore implements LeagueStore {
     return { ...record };
   }
 
+  async listNameConsents(playerId: string): Promise<PlayerConsentRecord[]> {
+    return [...this.playerConsents.values()]
+      .filter((row) => row.playerId === playerId)
+      .sort(
+        (a, b) =>
+          compareText(b.grantedAt, a.grantedAt) || compareText(b.id, a.id),
+      )
+      .map((row) => ({ ...row }));
+  }
+
+  async clearGuardianData(playerId: string): Promise<number> {
+    let cleared = 0;
+    for (const [id, consent] of this.playerConsents) {
+      if (
+        consent.playerId === playerId &&
+        consent.revokedAt !== null &&
+        (consent.guardianName !== "" || consent.relationship !== null)
+      ) {
+        this.playerConsents.set(id, {
+          ...consent,
+          guardianName: "",
+          relationship: null,
+        });
+        cleared += 1;
+      }
+    }
+    return cleared;
+  }
+
   async revokeNameConsents(playerId: string, revokedAt: string): Promise<number> {
     let revoked = 0;
     for (const [id, consent] of this.playerConsents) {

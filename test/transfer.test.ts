@@ -152,11 +152,71 @@ describe("league export", () => {
     expect(body).not.toHaveProperty("events");
     expect(body).not.toHaveProperty("proposals");
     expect(body).not.toHaveProperty("summaries");
+    expect(body.identified).toBe(false);
+    expect(body.consents).toEqual([]);
+
+    // Every seeded player has namePublic=false: the default bundle carries the
+    // public label in firstName and no last name.
+    for (const entry of body.teamSeasons.flatMap((row) => row.roster)) {
+      expect(entry.player.firstName.length).toBeGreaterThan(0);
+      expect(entry.player.lastName).toBe("");
+    }
 
     for (const game of body.games) {
       expect(game.coverage).toBe("full");
       expect(game.dataSource).toBe("official");
     }
+  });
+
+  it("includes full names and consent records only in an identified export", async () => {
+    const league = source.get<LeagueStore>(LEAGUE_STORE);
+    const defaultBundle = await getBundle();
+    const masked = defaultBundle.teamSeasons[0]!.roster[0]!.player;
+
+    const identified = await request(source.getHttpServer())
+      .get("/admin/export?identified=true")
+      .set("authorization", `Bearer ${sourceAdminToken}`)
+      .expect(200);
+    expect(identified.body.identified).toBe(true);
+    const identifiedPlayer = identified.body.teamSeasons[0].roster[0].player;
+    const stored = (await league.getPlayer(identifiedPlayer.id))!;
+    expect(identifiedPlayer).toEqual({
+      id: stored.id,
+      firstName: stored.firstName,
+      lastName: stored.lastName,
+    });
+    expect(identifiedPlayer.firstName).not.toBe(masked.firstName);
+
+    await request(source.getHttpServer())
+      .post(`/admin/players/${stored.id}/consent`)
+      .set("authorization", `Bearer ${sourceAdminToken}`)
+      .send({ guardianName: "Ana Pérez", relationship: "mother" })
+      .expect(201);
+
+    const withConsent = await request(source.getHttpServer())
+      .get("/admin/export?identified=true")
+      .set("authorization", `Bearer ${sourceAdminToken}`)
+      .expect(200);
+    expect(withConsent.body.consents).toContainEqual(
+      expect.objectContaining({
+        playerId: stored.id,
+        scope: "public_name",
+        status: "active",
+        guardianName: "Ana Pérez",
+        relationship: "mother",
+        revokedAt: null,
+        recordedBy: expect.any(String),
+      }),
+    );
+
+    await request(source.getHttpServer())
+      .get("/admin/export?identified=true")
+      .set("authorization", `Bearer ${sourceNorteToken}`)
+      .expect(403);
+    await request(source.getHttpServer())
+      .get("/admin/export?identified=maybe")
+      .set("authorization", `Bearer ${sourceAdminToken}`)
+      .expect(400);
   });
 
   it("exports only scheduled games with no events or summary", async () => {
@@ -239,7 +299,11 @@ describe("league import", () => {
     const teamSeasons = await draft.league.listTeamSeasonsBySeason(seasons[0]!.id);
     expect(teamSeasons).toHaveLength(4);
     for (const teamSeason of teamSeasons) {
-      expect(await draft.league.listRoster(teamSeason.id)).toHaveLength(18);
+      const roster = await draft.league.listRoster(teamSeason.id);
+      expect(roster).toHaveLength(18);
+      const player = (await draft.league.getPlayer(roster[0]!.playerId))!;
+      // A bundle is not consent: imported players stay private.
+      expect(player.namePublic).toBe(false);
     }
     expect(await draft.league.listGames(seasons[0]!.id)).toHaveLength(6);
   });

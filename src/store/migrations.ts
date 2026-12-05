@@ -203,6 +203,27 @@ CREATE UNIQUE INDEX IF NOT EXISTS player_consents_active
   WHERE revoked_at IS NULL;
 `,
   },
+  {
+    version: "004_privacy_hardening",
+    sql: `
+ALTER TABLE games
+  ADD COLUMN IF NOT EXISTS organization_id uuid;
+
+CREATE INDEX IF NOT EXISTS games_organization ON games (organization_id);
+
+CREATE TABLE IF NOT EXISTS event_redactions (
+  event_id uuid NOT NULL,
+  game_id uuid NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  field_path text NOT NULL,
+  reason text NOT NULL,
+  actor_user_id uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL,
+  PRIMARY KEY (event_id, field_path)
+);
+
+CREATE INDEX IF NOT EXISTS event_redactions_game ON event_redactions (game_id);
+`,
+  },
 ];
 
 /**

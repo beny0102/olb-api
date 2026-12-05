@@ -7,6 +7,7 @@ import {
   Param,
   Post,
   Query,
+  Req,
   Res,
   Sse,
   UseGuards,
@@ -14,8 +15,8 @@ import {
 } from "@nestjs/common";
 import type { Response } from "express";
 import { finalize, map, type Observable } from "rxjs";
-import { AuthGuard, CurrentAuth } from "../auth/auth.guard.js";
-import type { AuthContext } from "../auth/auth.service.js";
+import { AuthGuard, CurrentAuth, type AuthenticatedRequest } from "../auth/auth.guard.js";
+import { AuthService, type AuthContext } from "../auth/auth.service.js";
 import { GameAccessService } from "./game-access.service.js";
 import { GamesService } from "./games.service.js";
 import {
@@ -30,6 +31,12 @@ function parseFromSeq(value: string | undefined): number {
   return parsed;
 }
 
+function bearerToken(header: string | undefined): string | null {
+  if (typeof header !== "string") return null;
+  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+  return match?.[1]?.trim() || null;
+}
+
 @Controller("games")
 export class GamesController {
   constructor(
@@ -37,13 +44,14 @@ export class GamesController {
     @Inject(GameAccessService) private readonly access: GameAccessService,
     @Inject(SseConnectionsService)
     private readonly connections: SseConnectionsService,
+    @Inject(AuthService) private readonly auth: AuthService,
   ) {}
 
   @Post()
   @UseGuards(AuthGuard)
   async create(@CurrentAuth() auth: AuthContext, @Body() body: unknown) {
     this.access.assertCanCreate(auth);
-    return this.games.createGame(body);
+    return this.games.createGame(auth, body);
   }
 
   @Get()
@@ -84,8 +92,14 @@ export class GamesController {
   }
 
   @Get(":id/events")
-  events(@Param("id") id: string, @Query("fromSeq") fromSeq?: string) {
-    return this.games.listEvents(id, parseFromSeq(fromSeq));
+  async events(
+    @Req() request: AuthenticatedRequest,
+    @Param("id") id: string,
+    @Query("fromSeq") fromSeq?: string,
+  ) {
+    const token = bearerToken(request.headers.authorization);
+    const auth = token === null ? null : await this.auth.authenticate(token);
+    return this.games.listEventsForViewer(auth, id, parseFromSeq(fromSeq));
   }
 
   @Sse(":id/stream")

@@ -8,6 +8,8 @@ import {
 import { parseEvent } from "@olb/contract";
 import type { Event } from "@olb/contract/types";
 import { filter, interval, map, merge, of, type Observable } from "rxjs";
+import type { AuthContext } from "../auth/auth.service.js";
+import { PrivacyService } from "../privacy/privacy.service.js";
 import {
   foldBoxScore,
   foldEvents,
@@ -27,6 +29,7 @@ import {
   type GameStreamMessage,
   type GameStreamSnapshot,
 } from "./game-stream.service.js";
+import { GameAccessService } from "./game-access.service.js";
 
 const MAX_NAME = 120;
 const MAX_VENUE = 200;
@@ -144,15 +147,21 @@ export class GamesService {
     @Inject(EVENT_STORE) private readonly store: EventStore,
     @Inject(LEAGUE_STORE) private readonly league: LeagueStore,
     @Inject(GameStreamService) private readonly stream: GameStreamService,
+    @Inject(GameAccessService) private readonly access: GameAccessService,
+    @Inject(PrivacyService) private readonly privacy: PrivacyService,
   ) {}
 
   async listGames(): Promise<GameRecord[]> {
     return (await this.store.listGames()).map((game) => this.view(game));
   }
 
-  async createGame(body: unknown): Promise<GameRecord> {
+  async createGame(auth: AuthContext, body: unknown): Promise<GameRecord> {
     const input = assertObject(body);
     const id = gameId(input);
+    const organizationId = await this.access.resolveCreationOrganization(
+      auth,
+      input.organizationId,
+    );
 
     if (await this.store.getGame(id)) {
       throw new ConflictException("a game with that id already exists");
@@ -167,6 +176,7 @@ export class GamesService {
       scheduledStart: optionalTimestamp(input, "scheduledStart"),
       venue: optionalVenue(input, "venue"),
       createdAt: new Date().toISOString(),
+      organizationId,
     });
 
     return this.view(game);
@@ -300,6 +310,19 @@ export class GamesService {
     return this.store.listEvents(id, fromSeq);
   }
 
+  /**
+   * Read-facing projection used by the public endpoint. Folds keep using
+   * `listEvents`: free text never reaches the fold, and its inputs stay raw.
+   */
+  async listEventsForViewer(
+    auth: AuthContext | null,
+    id: string,
+    fromSeq: number,
+  ): Promise<Event[]> {
+    const events = await this.listEvents(id, fromSeq);
+    return this.privacy.projectEventsForAudience(auth, id, events);
+  }
+
   async appendEvent(id: string, body: unknown): Promise<Event> {
     assertGameId(id);
     const input = assertObject(body);
@@ -429,7 +452,10 @@ export class GamesService {
    * the same way instead of leaking the store's internal -1 sentinel.
    */
   private view(game: GameRecord): GameRecord {
-    return { ...game, lastSeq: Math.max(game.lastSeq, 0) };
+    // Ownership is an access-control input, not part of the public game view.
+    const { organizationId, ...visible } = game;
+    void organizationId;
+    return { ...visible, lastSeq: Math.max(game.lastSeq, 0) } as GameRecord;
   }
 
   /**

@@ -8,6 +8,8 @@ export interface GameRecord {
   venue: string | null;
   createdAt: string;
   lastSeq: number;
+  /** Owning organization for a legacy game; null for unclaimed rows. */
+  organizationId: string | null;
 }
 
 export interface CreateGameInput {
@@ -17,6 +19,7 @@ export interface CreateGameInput {
   scheduledStart: string | null;
   venue: string | null;
   createdAt: string;
+  organizationId?: string | null;
 }
 
 export type ProposalStatus = "open" | "accepted" | "rejected";
@@ -39,6 +42,18 @@ export interface CreateProposalInput {
   author: string;
   payload: ProposalPayload;
 }
+
+/** One free-text field of an event that was irreversibly redacted. */
+export interface EventRedactionRecord {
+  eventId: string;
+  gameId: string;
+  fieldPath: string;
+  reason: string;
+  actorUserId: string | null;
+  createdAt: string;
+}
+
+export type CreateEventRedactionInput = EventRedactionRecord;
 
 /**
  * The sequence number, contract tag and recording timestamp are always
@@ -75,6 +90,11 @@ export interface EventStore {
   listProposals(gameId: string, status?: ProposalStatus): Promise<ProposalRecord[]>;
   getProposal(id: string): Promise<ProposalRecord | null>;
   resolveProposal(id: string, status: ProposalStatus): Promise<ProposalRecord | null>;
+
+  /** Every explicit redaction of a game, ordered by event and field. */
+  listRedactions(gameId: string): Promise<EventRedactionRecord[]>;
+  /** Inserts a batch atomically; a duplicate field rejects the whole batch. */
+  createRedactions(inputs: readonly CreateEventRedactionInput[]): Promise<EventRedactionRecord[]>;
 
   ping(): Promise<void>;
 }

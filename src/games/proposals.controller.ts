@@ -19,7 +19,7 @@ export class ProposalsController {
     @Body() body: unknown,
   ) {
     await this.access.assertCanPropose(auth, gameId);
-    return this.proposals.createProposal(gameId, body);
+    return this.proposals.createProposal(auth, gameId, body);
   }
 
   @Get(":id/proposals")

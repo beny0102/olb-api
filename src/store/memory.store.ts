@@ -3,8 +3,10 @@ import type { Event } from "@olb/contract/types";
 import { uuidv7 } from "../domain/uuid7.js";
 import { GameNotFoundError } from "./errors.js";
 import type {
+  CreateEventRedactionInput,
   CreateGameInput,
   CreateProposalInput,
+  EventRedactionRecord,
   EventStore,
   GameRecord,
   ProposalRecord,
@@ -26,9 +28,14 @@ export class MemoryEventStore implements EventStore {
   private readonly tails = new Map<string, Promise<unknown>>();
   private readonly proposals = new Map<string, ProposalRecord>();
   private readonly proposalsByGame = new Map<string, string[]>();
+  private readonly redactions = new Map<string, EventRedactionRecord>();
 
   async createGame(input: CreateGameInput): Promise<GameRecord> {
-    const record: GameRecord = { ...input, lastSeq: -1 };
+    const record: GameRecord = {
+      ...input,
+      organizationId: input.organizationId ?? null,
+      lastSeq: -1,
+    };
     this.games.set(record.id, record);
     this.events.set(record.id, []);
     return { ...record };
@@ -58,6 +65,10 @@ export class MemoryEventStore implements EventStore {
       this.proposals.delete(proposalId);
     }
     this.proposalsByGame.delete(id);
+
+    for (const [key, redaction] of this.redactions) {
+      if (redaction.gameId === id) this.redactions.delete(key);
+    }
     return true;
   }
 
@@ -116,6 +127,35 @@ export class MemoryEventStore implements EventStore {
     const updated: ProposalRecord = { ...record, status };
     this.proposals.set(id, updated);
     return { ...updated };
+  }
+
+  async listRedactions(gameId: string): Promise<EventRedactionRecord[]> {
+    return [...this.redactions.values()]
+      .filter((record) => record.gameId === gameId)
+      .sort(
+        (a, b) =>
+          a.eventId.localeCompare(b.eventId) || a.fieldPath.localeCompare(b.fieldPath),
+      )
+      .map((record) => ({ ...record }));
+  }
+
+  async createRedactions(
+    inputs: readonly CreateEventRedactionInput[],
+  ): Promise<EventRedactionRecord[]> {
+    const created: EventRedactionRecord[] = [];
+    const keys = new Set<string>();
+    for (const input of inputs) {
+      const key = `${input.eventId}\u0000${input.fieldPath}`;
+      if (this.redactions.has(key) || keys.has(key)) {
+        throw Object.assign(new Error("redaction already exists"), { code: "23505" });
+      }
+      keys.add(key);
+      created.push({ ...input });
+    }
+    for (const record of created) {
+      this.redactions.set(`${record.eventId}\u0000${record.fieldPath}`, record);
+    }
+    return created.map((record) => ({ ...record }));
   }
 
   async ping(): Promise<void> {

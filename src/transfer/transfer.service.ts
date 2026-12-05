@@ -25,6 +25,7 @@ import {
   parseLeagueBundle,
   type LeagueBundle,
   type LeagueBundleCompetition,
+  type LeagueBundleConsent,
   type LeagueBundleGame,
   type LeagueBundleRosterEntry,
   type LeagueBundleSeason,
@@ -56,7 +57,11 @@ export class TransferService {
     @Inject(EVENT_STORE) private readonly events: EventStore,
   ) {}
 
-  async exportLeague(auth: AuthContext, seasonId?: string): Promise<LeagueExportResult> {
+  async exportLeague(
+    auth: AuthContext,
+    seasonId?: string,
+    identified = false,
+  ): Promise<LeagueExportResult> {
     let organization: OrganizationRecord;
     let seasons: SeasonRecord[];
 
@@ -88,6 +93,7 @@ export class TransferService {
     const bundleSeasons: LeagueBundleSeason[] = [];
     const teamSeasons: LeagueBundleTeamSeason[] = [];
     const games: LeagueBundleGame[] = [];
+    const consents = new Map<string, LeagueBundleConsent>();
     const referencedTeams = new Set<string>();
 
     for (const season of seasons) {
@@ -104,7 +110,7 @@ export class TransferService {
       const seasonTeamSeasons = await this.league.listTeamSeasonsBySeason(season.id);
       for (const teamSeason of seasonTeamSeasons) {
         referencedTeams.add(teamSeason.teamId);
-        teamSeasons.push(await this.exportTeamSeason(teamSeason));
+        teamSeasons.push(await this.exportTeamSeason(teamSeason, identified, consents));
       }
 
       bundleSeasons.push({
@@ -164,11 +170,13 @@ export class TransferService {
       bundle: {
         format: LEAGUE_BUNDLE_FORMAT,
         exportedAt: new Date().toISOString(),
+        identified,
         organization: { slug: organization.slug, name: organization.name },
         seasons: bundleSeasons,
         teams,
         teamSeasons,
         games,
+        consents: [...consents.values()],
       },
     };
   }
@@ -259,7 +267,11 @@ export class TransferService {
     return team;
   }
 
-  private async exportTeamSeason(teamSeason: TeamSeasonRecord): Promise<LeagueBundleTeamSeason> {
+  private async exportTeamSeason(
+    teamSeason: TeamSeasonRecord,
+    identified: boolean,
+    consents: Map<string, LeagueBundleConsent>,
+  ): Promise<LeagueBundleTeamSeason> {
     const roster = await this.league.listRoster(teamSeason.id);
     const entries: LeagueBundleRosterEntry[] = [];
 
@@ -270,12 +282,16 @@ export class TransferService {
           `roster entry ${entry.id} references missing player ${entry.playerId}`,
         );
       }
+      // A default bundle is a transfer document, not an identity disclosure:
+      // players without public-name consent travel under the same label the
+      // public site shows. Only an identified export carries full names.
+      const fullName = identified || player.namePublic;
       entries.push({
         id: requireId(entry.id, "roster entry"),
         player: {
           id: requireId(player.id, "player"),
-          firstName: player.firstName,
-          lastName: player.lastName,
+          firstName: fullName ? player.firstName : entry.displayName,
+          lastName: fullName ? player.lastName : "",
         },
         jersey: entry.jersey,
         primaryPosition: entry.primaryPosition,
@@ -283,6 +299,21 @@ export class TransferService {
         eligibilityEnd: entry.eligibilityEnd,
         status: entry.status,
       });
+
+      if (identified) {
+        for (const consent of await this.league.listNameConsents(player.id)) {
+          consents.set(`${player.id}\u0000${consent.grantedAt}`, {
+            playerId: player.id,
+            scope: consent.scope,
+            status: consent.revokedAt === null ? "active" : "revoked",
+            guardianName: consent.guardianName,
+            relationship: consent.relationship,
+            grantedAt: consent.grantedAt,
+            revokedAt: consent.revokedAt,
+            recordedBy: consent.recordedBy,
+          });
+        }
+      }
     }
 
     return {

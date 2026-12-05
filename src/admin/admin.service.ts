@@ -11,6 +11,7 @@ import { uuidv7 } from "../domain/uuid7.js";
 import {
   hasCompetitionAdmin,
   hasOrgAdmin,
+  hasTeamRole,
   ScopesService,
 } from "../auth/scopes.js";
 import {
@@ -520,9 +521,20 @@ export class AdminService {
     if (!organizations.some((organization) => organization.id === season.organizationId)) {
       throw new ForbiddenException("organization membership required");
     }
+
+    const roster = await this.league.listRoster(teamSeason.id);
+    // Roster names are personal data: only the organisation admin and the
+    // staff of this exact team season see them. Everyone else with access to
+    // the admin surface gets the same public label the viewer uses.
+    const canSeeNames =
+      hasOrgAdmin(auth, season.organizationId) ||
+      hasTeamRole(auth, teamSeason.id, ["team_admin", "scorer"]);
     return {
       teamSeason,
-      roster: await this.league.listRoster(teamSeason.id),
+      roster: canSeeNames
+        ? roster
+        : roster.map((entry) => ({ ...entry, firstName: "", lastName: "" })),
+      identified: canSeeNames,
     };
   }
 
@@ -608,6 +620,20 @@ export class AdminService {
       new Date().toISOString(),
     );
     return { playerId: player.id, namePublic: false, revoked };
+  }
+
+  async eraseGuardianData(auth: AuthContext, id: string) {
+    const player = await this.requirePlayer(id);
+    this.scopes.assertOrgAdmin(auth, player.organizationId);
+
+    if (await this.league.getActiveNameConsent(player.id)) {
+      throw new ConflictException(
+        "guardian data cannot be erased while consent is active; revoke it first",
+      );
+    }
+
+    const cleared = await this.league.clearGuardianData(player.id);
+    return { playerId: player.id, namePublic: player.namePublic, cleared };
   }
 
   async deletePlayer(

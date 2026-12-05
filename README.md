@@ -406,9 +406,21 @@ season, competition, team season or competition filter answers `404`.
 Player names are private by default. Public rosters and leaders return `#jersey`
 or the position instead, with empty `firstName`/`lastName`; an organization
 admin grants a per-player `public_name` consent before the full name appears.
-Authenticated admin and scorer screens read the full roster from
-`GET /admin/team-seasons/:id`. Deleting a player with `?force=true` removes the
-identity and roster rows while the event log keeps only the opaque player id.
+`GET /admin/team-seasons/:id` returns full names only to an `org_admin` of the
+season's organization or to `team_admin`/`scorer` of that exact team season;
+other members get the public label and `identified: false`. Deleting a player
+with `?force=true` removes the identity and roster rows while the event log
+keeps only the opaque player id.
+
+Free text in events (`note.text`, `note.tags`, `ball_in_play.description` and
+`raw`, `amendment.note`, `discrepancy.resolution`, `interference.description`,
+`ejection.reason`, `game.suspend.reason`, `game.start.umpires[].name`) is
+private to the game's organization. Anonymous callers and members of other
+organizations receive `"[redacted]"` for strings and `[]` for arrays from
+`GET /games/:id/events`; organization members see the stored text. An
+`org_admin` can make a field permanently private for every audience by writing
+a redaction; the whitelist above is enforced and the redaction applies to
+members too.
 
 
 ## Authentication and scopes
@@ -562,8 +574,12 @@ across replicas (ADR 0011).
 | POST | `/admin/teams` | `org_admin` of `organizationId` |
 | POST | `/admin/team-seasons` | `org_admin` of the season's organization, or `competition_admin` of `competitionId` |
 | POST | `/admin/players` | `org_admin` of `organizationId` |
-| GET | `/admin/team-seasons/:id` | any membership in the team season's organization |
+| GET | `/admin/team-seasons/:id` | any membership in the team season's organization; full names only for `org_admin` or that team's `team_admin`/`scorer` |
 | GET/POST/DELETE | `/admin/players/:id/consent` | `org_admin` of the player's organization |
+| DELETE | `/admin/players/:id/consent/guardian` | `org_admin`; `409` while consent is active |
+| POST | `/admin/games/:gameId/events/:eventId/redactions` | `org_admin` of the game's organization |
+| GET | `/admin/games/:gameId/redactions` | `org_admin` of the game's organization |
+| GET | `/admin/free-text?q=` | `org_admin`; searches recent games of the caller's organizations |
 | POST | `/admin/roster-entries` | `team_admin`/`scorer` of the team season, or a competition/organization admin above it |
 | POST | `/admin/games` | `competition_admin` of the competition, or `team_admin`/`scorer` of either team season |
 
@@ -595,9 +611,15 @@ team seasons with their rosters, and scheduled games only. Users, memberships,
 events, proposals, summaries and games with events or a final score are never
 exported.
 
+By default the bundle is privacy-preserving: a player without public-name
+consent appears under the same public label the viewer uses (jersey or
+position), never as a full name, and no guardian data is included.
+`?identified=true` (organization admin) adds full names and a top-level
+`consents` list with the guardian name, relationship and timestamps.
+
 | Method | Path | Required scope | Result |
 | --- | --- | --- | --- |
-| GET | `/admin/export?seasonId=` | `org_admin` of the season's organization; all seasons when the user administers one organization | `application/json` attachment |
+| GET | `/admin/export?seasonId=&identified=` | `org_admin` of the season's organization; all seasons when the user administers one organization | `application/json` attachment |
 | POST | `/admin/import?dryRun=true` | `org_admin` of the target organization | `200` dry-run diff, `201` applied |
 
 The export body is the bundle itself:
@@ -606,6 +628,7 @@ The export body is the bundle itself:
 {
   "format": "olb.league/1",
   "exportedAt": "2026-11-11T18:00:00.000Z",
+  "identified": false,
   "organization": { "slug": "liga-metropolitana", "name": "Liga Metropolitana" },
   "seasons": [{
     "id": "...", "year": 2026, "name": "2026", "status": "active",
@@ -621,7 +644,7 @@ The export body is the bundle itself:
     "name": "Tiburones", "abbreviation": "TIB",
     "roster": [{
       "id": "...",
-      "player": { "id": "...", "firstName": "Alejandro", "lastName": "Aguilar" },
+      "player": { "id": "...", "firstName": "#2", "lastName": "" },
       "jersey": "2", "primaryPosition": "C",
       "eligibilityStart": "2026-03-01", "eligibilityEnd": null,
       "status": "active"
@@ -633,7 +656,8 @@ The export body is the bundle itself:
     "scheduledStart": "2026-03-14T22:00:00.000Z",
     "venue": "Estadio Metropolitano", "coverage": "full",
     "dataSource": "official", "rulesProfile": null
-  }]
+  }],
+  "consents": []
 }
 ```
 
@@ -653,7 +677,10 @@ another organization aborts with `409` and a conflict list; nothing is guessed
 and nothing is written. Applying runs in one transaction in dependency order;
 a second identical import reports `created: 0, updated: 0`. Rows absent from
 the bundle are never deleted. A game that already has events is left unchanged
-and reported as a warning.
+and reported as a warning. Import always stores players with
+`namePublic: false` and never imports consent records, even from an identified
+bundle: consent is granted inside the target organization, not copied from a
+file.
 
 The CLI uses the same endpoints, so the same scope rules apply:
 

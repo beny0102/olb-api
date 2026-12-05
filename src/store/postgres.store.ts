@@ -3,8 +3,10 @@ import pg from "pg";
 import { uuidv7 } from "../domain/uuid7.js";
 import { GameNotFoundError } from "./errors.js";
 import type {
+  CreateEventRedactionInput,
   CreateGameInput,
   CreateProposalInput,
+  EventRedactionRecord,
   EventStore,
   GameRecord,
   ProposalPayload,
@@ -20,6 +22,7 @@ interface GameRow {
   venue: string | null;
   created_at: Date;
   seq: number;
+  organization_id: string | null;
 }
 
 function toRecord(row: GameRow): GameRecord {
@@ -31,6 +34,7 @@ function toRecord(row: GameRow): GameRecord {
     venue: row.venue,
     createdAt: row.created_at.toISOString(),
     lastSeq: row.seq,
+    organizationId: row.organization_id,
   };
 }
 
@@ -54,6 +58,26 @@ function toProposal(row: ProposalRow): ProposalRecord {
   };
 }
 
+interface RedactionRow {
+  event_id: string;
+  game_id: string;
+  field_path: string;
+  reason: string;
+  actor_user_id: string | null;
+  created_at: Date;
+}
+
+function toRedaction(row: RedactionRow): EventRedactionRecord {
+  return {
+    eventId: row.event_id,
+    gameId: row.game_id,
+    fieldPath: row.field_path,
+    reason: row.reason,
+    actorUserId: row.actor_user_id,
+    createdAt: row.created_at.toISOString(),
+  };
+}
+
 /**
  * Postgres store. One writer per game is enforced by `SELECT ... FOR UPDATE`
  * on the games row, which is also the only place the next sequence number is
@@ -69,9 +93,9 @@ export class PostgresEventStore implements EventStore {
 
   async createGame(input: CreateGameInput): Promise<GameRecord> {
     const { rows } = await this.pool.query<GameRow>(
-      `INSERT INTO games (id, home_team, away_team, scheduled_start, venue, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       RETURNING id, home_team, away_team, scheduled_start, venue, created_at, seq`,
+      `INSERT INTO games (id, home_team, away_team, scheduled_start, venue, created_at, organization_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING id, home_team, away_team, scheduled_start, venue, created_at, seq, organization_id`,
       [
         input.id,
         input.homeTeam,
@@ -79,6 +103,7 @@ export class PostgresEventStore implements EventStore {
         input.scheduledStart,
         input.venue,
         input.createdAt,
+        input.organizationId ?? null,
       ],
     );
     return toRecord(rows[0]!);
@@ -86,7 +111,7 @@ export class PostgresEventStore implements EventStore {
 
   async getGame(id: string): Promise<GameRecord | null> {
     const { rows } = await this.pool.query<GameRow>(
-      `SELECT id, home_team, away_team, scheduled_start, venue, created_at, seq
+      `SELECT id, home_team, away_team, scheduled_start, venue, created_at, seq, organization_id
          FROM games WHERE id = $1`,
       [id],
     );
@@ -96,7 +121,7 @@ export class PostgresEventStore implements EventStore {
 
   async listGames(): Promise<GameRecord[]> {
     const { rows } = await this.pool.query<GameRow>(
-      `SELECT id, home_team, away_team, scheduled_start, venue, created_at, seq
+      `SELECT id, home_team, away_team, scheduled_start, venue, created_at, seq, organization_id
          FROM games ORDER BY created_at DESC LIMIT 100`,
     );
     return rows.map(toRecord);
@@ -208,6 +233,51 @@ export class PostgresEventStore implements EventStore {
       [id, status],
     );
     return rows[0] ? toProposal(rows[0]) : null;
+  }
+
+  async listRedactions(gameId: string): Promise<EventRedactionRecord[]> {
+    const { rows } = await this.pool.query<RedactionRow>(
+      `SELECT event_id, game_id, field_path, reason, actor_user_id, created_at
+         FROM event_redactions WHERE game_id = $1
+        ORDER BY event_id ASC, field_path ASC`,
+      [gameId],
+    );
+    return rows.map(toRedaction);
+  }
+
+  async createRedactions(
+    inputs: readonly CreateEventRedactionInput[],
+  ): Promise<EventRedactionRecord[]> {
+    if (inputs.length === 0) return [];
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const created: EventRedactionRecord[] = [];
+      for (const input of inputs) {
+        const { rows } = await client.query<RedactionRow>(
+          `INSERT INTO event_redactions
+             (event_id, game_id, field_path, reason, actor_user_id, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           RETURNING event_id, game_id, field_path, reason, actor_user_id, created_at`,
+          [
+            input.eventId,
+            input.gameId,
+            input.fieldPath,
+            input.reason,
+            input.actorUserId,
+            input.createdAt,
+          ],
+        );
+        created.push(toRedaction(rows[0]!));
+      }
+      await client.query("COMMIT");
+      return created;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async ping(): Promise<void> {
