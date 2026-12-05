@@ -4,6 +4,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  PayloadTooLargeException,
 } from "@nestjs/common";
 import { parseAnyEvent } from "@olb/contract";
 import {
@@ -29,7 +30,11 @@ import {
 } from "./box-score-view.js";
 import { isUuidV7, uuidv7 } from "../domain/uuid7.js";
 import { GameNotFoundError } from "../store/errors.js";
-import { LEAGUE_STORE, type LeagueStore } from "../store/league.store.js";
+import {
+  LEAGUE_STORE,
+  type LeagueStore,
+  type PageOptions,
+} from "../store/league.store.js";
 import { EVENT_STORE, type EventStore, type GameRecord } from "../store/store.js";
 import {
   GameStreamService,
@@ -149,6 +154,21 @@ function finalScore(value: unknown): { home: number; away: number } {
   return { home: home as number, away: away as number };
 }
 
+/** A single stored event may not grow past this, independent of the request cap. */
+export const MAX_EVENT_BODY_BYTES = 64 * 1024;
+/** Existing clients read whole logs; this default never truncates a real game. */
+export const DEFAULT_EVENT_LIMIT = 10_000;
+export const MAX_EVENT_LIMIT = 10_000;
+
+function assertEventBodySize(body: unknown): void {
+  const size = Buffer.byteLength(JSON.stringify(body) ?? "", "utf8");
+  if (size > MAX_EVENT_BODY_BYTES) {
+    throw new PayloadTooLargeException(
+      `event body exceeds ${MAX_EVENT_BODY_BYTES} bytes`,
+    );
+  }
+}
+
 @Injectable()
 export class GamesService {
   constructor(
@@ -159,8 +179,12 @@ export class GamesService {
     @Inject(PrivacyService) private readonly privacy: PrivacyService,
   ) {}
 
-  async listGames(): Promise<GameRecord[]> {
-    return (await this.store.listGames()).map((game) => this.view(game));
+  async listGames(page: PageOptions = {}): Promise<GameRecord[]> {
+    return (await this.store.listGames(page)).map((game) => this.view(game));
+  }
+
+  async countGames(): Promise<number> {
+    return this.store.countGames();
   }
 
   async createGame(auth: AuthContext, body: unknown): Promise<GameRecord> {
@@ -171,9 +195,6 @@ export class GamesService {
       input.organizationId,
     );
 
-    if (await this.store.getGame(id)) {
-      throw new ConflictException("a game with that id already exists");
-    }
 
     // A new game is scheduled, not live: an empty log already folds to
     // `initialState`, so there is no event to write until the game starts.
@@ -295,7 +316,8 @@ export class GamesService {
   }
 
   async getStandings(): Promise<Standings> {
-    const games = await this.store.listGames();
+    // Standings cover every game; the recent-games listing cap must not leak in.
+    const games = await this.store.listAllGames();
     const rows = await Promise.all(
       games.map(async (game) => ({
         homeTeam: game.homeTeam,
@@ -320,10 +342,20 @@ export class GamesService {
     return foldGame(events);
   }
 
-  async listEvents(id: string, fromSeq: number): Promise<StoredEvent[]> {
+  async listEvents(
+    id: string,
+    fromSeq: number,
+    limit?: number,
+  ): Promise<StoredEvent[]> {
     assertGameId(id);
     await this.getGame(id);
-    return this.store.listEvents(id, fromSeq);
+    return this.store.listEvents(id, fromSeq, limit);
+  }
+
+  async countEvents(id: string, fromSeq: number): Promise<number> {
+    assertGameId(id);
+    await this.getGame(id);
+    return this.store.countEvents(id, fromSeq);
   }
 
   /**
@@ -334,13 +366,15 @@ export class GamesService {
     auth: AuthContext | null,
     id: string,
     fromSeq: number,
+    limit?: number,
   ): Promise<{ events: StoredEvent[]; projection: "full" | "redacted" }> {
-    const events = await this.listEvents(id, fromSeq);
+    const events = await this.listEvents(id, fromSeq, limit);
     return this.privacy.projectEventsForAudience(auth, id, events);
   }
 
   async appendEvent(id: string, body: unknown): Promise<StoredEvent> {
     assertGameId(id);
+    assertEventBodySize(body);
     const input = assertObject(body);
 
     // A client-generated id makes a retried POST idempotent: the stored event

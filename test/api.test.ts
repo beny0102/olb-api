@@ -75,6 +75,12 @@ describe("olb-api", () => {
     expect(state.body.status).toBe("scheduled");
   });
 
+  it("answers 409 when a game id is reused", async () => {
+    const id = "0192f3cc-0000-7000-8000-000000000001";
+    await post("/games").send({ id, homeTeam: "Marlins", awayTeam: "Tiburones" }).expect(201);
+    await post("/games").send({ id, homeTeam: "Marlins", awayTeam: "Tiburones" }).expect(409);
+  });
+
   it("starts a scheduled game with game.start at sequence zero", async () => {
     const created = await post("/games")
       .send({ homeTeam: "Marlins", awayTeam: "Tiburones", venue: "Estadio Centenario" })
@@ -346,6 +352,46 @@ describe("olb-api", () => {
       .expect(200);
 
     expect(resumed.body.map((event: { seq: number }) => event.seq)).toEqual([1, 2]);
+  });
+
+  it("paginates event reads without changing the array response", async () => {
+    const gameId = await createGame();
+    await post(`/games/${gameId}/events`).send(pitch("S")).expect(201);
+    await post(`/games/${gameId}/events`).send(pitch("B")).expect(201);
+    await post(`/games/${gameId}/events`).send(pitch("S")).expect(201);
+
+    const first = await request(app.getHttpServer())
+      .get(`/games/${gameId}/events?limit=2`)
+      .expect(200);
+    expect(first.body).toHaveLength(2);
+    expect(first.headers["x-total-count"]).toBe("4");
+
+    const resumed = await request(app.getHttpServer())
+      .get(`/games/${gameId}/events?fromSeq=1&limit=1`)
+      .expect(200);
+    expect(resumed.body.map((event: { seq: number }) => event.seq)).toEqual([1]);
+    expect(resumed.headers["x-total-count"]).toBe("3");
+
+    await request(app.getHttpServer())
+      .get(`/games/${gameId}/events?limit=0`)
+      .expect(400);
+  });
+
+  it("rejects a single event body larger than 64 KiB", async () => {
+    const gameId = await createGame();
+    await post(`/games/${gameId}/events`)
+      .send({
+        type: "note",
+        source: "human",
+        actor: { kind: "user", id: "u" },
+        payload: { text: "x".repeat(70 * 1024) },
+      })
+      .expect(413);
+
+    const events = await request(app.getHttpServer())
+      .get(`/games/${gameId}/events`)
+      .expect(200);
+    expect(events.body).toHaveLength(1);
   });
 
   it("returns 404 for an unknown game", async () => {

@@ -4,6 +4,8 @@ import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AppModule } from "../src/app.module.js";
 import { GameNotFoundFilter } from "../src/filters/game-not-found.filter.js";
+import { uuidv7 } from "../src/domain/uuid7.js";
+import { EVENT_STORE, type EventStore } from "../src/store/store.js";
 import { login, seedTestAuth } from "./support/auth.js";
 
 let app: INestApplication;
@@ -106,5 +108,41 @@ describe("GET /standings", () => {
         { team: "Tiburones", w: 1, l: 1, runsFor: 5, runsAgainst: 6, pct: 0.5 },
       ],
     });
+  });
+
+  it("counts every final even past the recent-games listing cap", async () => {
+    const store = app.get<EventStore>(EVENT_STORE);
+    const total = 101;
+    for (let index = 0; index < total; index += 1) {
+      const id = uuidv7();
+      await store.createGame({
+        id,
+        homeTeam: "Cap Home",
+        awayTeam: "Cap Away",
+        scheduledStart: null,
+        venue: null,
+        createdAt: new Date().toISOString(),
+      });
+      await store.append(id, (seq) => {
+        const now = new Date().toISOString();
+        return {
+          contract: "olb.event/1",
+          id: uuidv7(),
+          gameId: id,
+          seq,
+          occurredAt: now,
+          recordedAt: now,
+          type: "game.end",
+          source: "human",
+          actor: { kind: "system", id: "olb-api" },
+          payload: { reason: "forfeit", finalScore: { home: 1, away: 0 } },
+        } as never;
+      });
+    }
+
+    const response = await request(app.getHttpServer()).get("/standings").expect(200);
+    expect(response.body.games).toBe(total + 2);
+    const home = response.body.teams.find((row: { team: string }) => row.team === "Cap Home");
+    expect(home).toMatchObject({ w: total, l: 0, runsFor: total, runsAgainst: 0 });
   });
 });

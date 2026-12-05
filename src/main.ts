@@ -1,6 +1,7 @@
 import "reflect-metadata";
 import { NestFactory } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
+import { json as jsonBody } from "express";
 import { AppModule } from "./app.module.js";
 import { CORS_EXPOSED_HEADERS, resolveCorsOrigins } from "./cors.js";
 import { GameNotFoundFilter } from "./filters/game-not-found.filter.js";
@@ -25,8 +26,11 @@ async function bootstrap(): Promise<void> {
   } else if (trustProxy && /^[1-9]\d*$/.test(trustProxy)) {
     app.set("trust proxy", Number(trustProxy));
   }
-  // League bundles embed every roster entry and can exceed the 100kb default.
-  app.useBodyParser("json", { limit: "10mb" });
+  // League import is the only endpoint that legitimately carries a whole
+  // season: every roster entry, game summary and redaction. 10 MB holds a
+  // large league with room to spare, and the parser is scoped to that route.
+  app.use("/admin/import", jsonBody({ limit: "10mb" }));
+  app.useBodyParser("json", { limit: "1mb" });
   app.useGlobalFilters(new GameNotFoundFilter());
   app.enableShutdownHooks();
 
