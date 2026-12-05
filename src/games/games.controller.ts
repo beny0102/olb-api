@@ -3,19 +3,25 @@ import {
   Controller,
   Get,
   Inject,
+  Ip,
   Param,
   Post,
   Query,
+  Res,
   Sse,
   UseGuards,
   type MessageEvent,
 } from "@nestjs/common";
+import type { Response } from "express";
 import { finalize, map, type Observable } from "rxjs";
 import { AuthGuard, CurrentAuth } from "../auth/auth.guard.js";
 import type { AuthContext } from "../auth/auth.service.js";
 import { GameAccessService } from "./game-access.service.js";
 import { GamesService } from "./games.service.js";
-import { SseConnectionsService } from "./sse-connections.service.js";
+import {
+  SseConnectionsService,
+  SsePerIpLimitException,
+} from "./sse-connections.service.js";
 
 function parseFromSeq(value: string | undefined): number {
   if (value === undefined) return 0;
@@ -83,8 +89,21 @@ export class GamesController {
   }
 
   @Sse(":id/stream")
-  async stream(@Param("id") id: string): Promise<Observable<MessageEvent>> {
-    const release = this.connections.acquire();
+  async stream(
+    @Param("id") id: string,
+    @Ip() ip: string,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<Observable<MessageEvent>> {
+    let release: () => void;
+    try {
+      release = this.connections.acquire(ip);
+    } catch (error) {
+      if (error instanceof SsePerIpLimitException) {
+        response.setHeader("Retry-After", String(error.retryAfterSeconds));
+      }
+      throw error;
+    }
+
     try {
       const messages = await this.games.streamGame(id);
       return messages.pipe(
