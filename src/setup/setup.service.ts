@@ -6,8 +6,10 @@ import {
   Inject,
   Injectable,
   Logger,
+  Optional,
   UnauthorizedException,
 } from "@nestjs/common";
+import type pg from "pg";
 import {
   AUTH_STORE,
   DuplicateAuthRecordError,
@@ -17,10 +19,15 @@ import {
   type UserRecord,
 } from "../auth/auth.store.js";
 import { normalizeEmail, toPublicUser } from "../auth/auth.service.js";
-import { assertEmail, assertPassword } from "../auth/credentials.js";
+import {
+  assertEmail,
+  assertPassword,
+  MAX_PASSWORD_LENGTH,
+} from "../auth/credentials.js";
 import { hashPassword } from "../auth/passwords.js";
 import { uuidv7 } from "../domain/uuid7.js";
 import { LEAGUE_STORE, type LeagueStore, type OrganizationRecord } from "../store/league.store.js";
+import { PG_POOL } from "../store/pg.js";
 import {
   assertKnownFields,
   assertObject,
@@ -30,6 +37,7 @@ import { removeSetupTokenFile, safeEqual, SETUP_TOKEN_STATE, type SetupTokenStat
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MAX_SLUG = 80;
+const SETUP_ADVISORY_LOCK = "8028900397792195701";
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_ATTEMPTS = 5;
 
@@ -55,6 +63,7 @@ export class SetupService {
     @Inject(AUTH_STORE) private readonly auth: AuthStore,
     @Inject(LEAGUE_STORE) private readonly league: LeagueStore,
     @Inject(SETUP_TOKEN_STATE) private readonly tokenState: SetupTokenState,
+    @Optional() @Inject(PG_POOL) private readonly pool: pg.Pool | null = null,
   ) {}
 
   async status(): Promise<SetupStatus> {
@@ -75,7 +84,30 @@ export class SetupService {
 
   private async runSetup(body: unknown, clientIp: string): Promise<SetupResult> {
     this.consumeAttempt(clientIp);
+    return this.withSetupLock(() => this.createFirstAdmin(body));
+  }
 
+  /**
+   * Postgres replicas share one advisory lock, so only one of them can observe
+   * the empty user table and create the first admin. The memory store has no
+   * cross-process peers and relies on the per-instance queue.
+   */
+  private async withSetupLock<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.pool === null) return fn();
+
+    const client = await this.pool.connect();
+    try {
+      await client.query("SELECT pg_advisory_lock($1)", [SETUP_ADVISORY_LOCK]);
+      return await fn();
+    } finally {
+      await client
+        .query("SELECT pg_advisory_unlock($1)", [SETUP_ADVISORY_LOCK])
+        .catch(() => undefined);
+      client.release();
+    }
+  }
+
+  private async createFirstAdmin(body: unknown): Promise<SetupResult> {
     if ((await this.auth.countUsers()) > 0) {
       throw new ConflictException("setup already completed");
     }
@@ -103,7 +135,8 @@ export class SetupService {
     const adminName = requiredString(adminInput, "name");
     const adminEmail = normalizeEmail(assertEmail(requiredString(adminInput, "email", 254)));
     const adminPassword = assertPassword(
-      requiredString(adminInput, "password", 200),
+      requiredString(adminInput, "password", MAX_PASSWORD_LENGTH),
+      adminEmail,
     );
 
     const organizations = await this.league.listOrganizations();

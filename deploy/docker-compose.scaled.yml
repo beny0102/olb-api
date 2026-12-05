@@ -47,10 +47,11 @@ services:
       REQUIRE_REDIS: "1"
       TRUST_PROXY: "1"
       SSE_MAX_CONNECTIONS: ${SSE_MAX_CONNECTIONS:-500}
+      SSE_MAX_PER_IP: ${SSE_MAX_PER_IP:-20}
       SSE_HEARTBEAT_MS: ${SSE_HEARTBEAT_MS:-15000}
-      # Two replicas must answer first-run setup with the same token. Change
-      # this value before any deployment that is not local.
-      SETUP_TOKEN: ${SETUP_TOKEN:-olb-scaled-setup-token-change-me}
+      # Two replicas must answer first-run setup with the same token. There is
+      # no default: the stack refuses to start until a real secret is supplied.
+      SETUP_TOKEN: ${SETUP_TOKEN:?SETUP_TOKEN is required to run the scaled stack}
     depends_on:
       db:
         condition: service_healthy
