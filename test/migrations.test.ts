@@ -53,6 +53,7 @@ describe.skipIf(!databaseUrl)("migrations and seed (postgres)", () => {
       "002_auth",
       "003_player_privacy",
       "004_privacy_hardening",
+      "006_audit_log",
     ]);
     expect(await runMigrations(pool)).toEqual([]);
 
@@ -64,6 +65,7 @@ describe.skipIf(!databaseUrl)("migrations and seed (postgres)", () => {
       "002_auth",
       "003_player_privacy",
       "004_privacy_hardening",
+      "006_audit_log",
     ]);
 
     const authTables = await pool.query<{ table_name: string }>(
@@ -125,7 +127,7 @@ describe.skipIf(!databaseUrl)("migrations and seed (postgres)", () => {
       sessions: 0,
       // Tiburones has two roles: team_admin and scorer.
       memberships: 5,
-      migration_rows: 4,
+      migration_rows: 5,
     });
 
     for (const email of SEED_AUTH_EMAILS) {
@@ -200,12 +202,13 @@ describe.skipIf(!databaseUrl)("migrations and seed (postgres)", () => {
         "002_auth",
         "003_player_privacy",
         "004_privacy_hardening",
+        "006_audit_log",
       ]);
 
       const { rows } = await first.query<{ count: number }>(
         `SELECT count(*)::int AS count FROM schema_migrations`,
       );
-      expect(rows[0]?.count).toBe(4);
+      expect(rows[0]?.count).toBe(5);
     } finally {
       await first.end();
       await second.end();
