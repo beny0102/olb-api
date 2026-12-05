@@ -780,7 +780,6 @@ the table is ordered by winning percentage and then run differential.
 - Realtime resume from an event cursor (the SSE stream starts with a snapshot;
   clients still reconcile through `/games/:id/events?fromSeq=`)
 - Advanced statistics such as ERA, fielding and situational splits
-- Postgres integration tests in CI
 
 ## Development
 
