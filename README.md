@@ -217,6 +217,65 @@ A backup is not verified until it has been restored. Run the drill above after
 changing the schema, and compare the table counts and one game state before
 dropping the scratch database.
 
+### Migrations
+
+The API applies pending migrations at startup and `npm run db:migrate`
+(`node dist/scripts/migrate.js`) does the same from a release. A failed
+migration rolls back its DDL and leaves no ledger row, so it can be fixed and
+retried. `schema_migrations` stores a SHA-256 checksum of each applied
+migration; startup fails with the version name if the SQL file changed after it
+was applied. Add a new `005x_*` migration instead of editing a shipped one. The
+migration lock has a 10 second `lock_timeout`, so a stuck DDL statement fails
+loudly instead of hanging a replica boot.
+
+`games.seq` stays a stored high-water mark rather than a value recomputed on
+every read: `lastSeq` is part of the game response and the append path already
+holds the game row lock, so a trigger keeps it equal to the maximum event
+sequence after each insert. A guard rejects decreases or values ahead of the
+log. Recomputing it per read would change the API contract for no gain.
+
+There is no automatic down path. To undo one migration, take a backup, stop
+the API, and run the reverse DDL below inside a transaction, then delete its
+row from `schema_migrations`. Re-apply the forward migration before restarting
+if the build expects it.
+
+| Version | Forward change | Manual reversal |
+| --- | --- | --- |
+| `001_league_domain` | League tables, `games`, `events`, `proposals`. | `DROP TABLE game_summaries, roster_entries, players, team_seasons, teams, competitions, seasons, organizations, proposals, events, games CASCADE;` |
+| `002_auth` | `users`, `sessions`, `memberships` and indexes. | `DROP TABLE memberships, sessions, users CASCADE;` |
+| `003_player_privacy` | `players.name_public`, `player_consents`. | `DROP TABLE player_consents; ALTER TABLE players DROP COLUMN name_public;` |
+| `004_privacy_hardening` | `games.organization_id`, `event_redactions`. | `DROP TABLE event_redactions; DROP INDEX games_organization; ALTER TABLE games DROP COLUMN organization_id;` |
+| `005_append_only_events` | Rejects `UPDATE`/`DELETE`/`TRUNCATE` on `events` unless `olb.event_purge='on'`; ties `game_id`/`seq` to the body. | `DROP TRIGGER events_no_truncate ON events; DROP TRIGGER events_no_update_delete ON events; DROP FUNCTION olb_reject_event_mutation(); ALTER TABLE events DROP CONSTRAINT events_body_identity;` |
+| `005b_proposal_status` | `proposals.status` CHECK. | `ALTER TABLE proposals DROP CONSTRAINT proposals_status_check;` |
+| `005c_session_expiry` | `sessions(expires_at)` index. | `DROP INDEX sessions_expires_at;` |
+| `005d_membership_cleanup` | Removes polymorphic memberships when their scope row is deleted. | `DROP TRIGGER organizations_memberships_cleanup ON organizations; DROP TRIGGER competitions_memberships_cleanup ON competitions; DROP TRIGGER team_seasons_memberships_cleanup ON team_seasons; DROP FUNCTION olb_delete_scope_memberships();` |
+| `005e_game_seq` | Derives `games.seq` from inserted events and rejects decreases. | `DROP TRIGGER games_seq_monotonic ON games; DROP FUNCTION olb_guard_game_seq(); DROP TRIGGER events_sync_game_seq ON events; DROP FUNCTION olb_sync_game_seq();` |
+
+### Event purges
+
+Redacting a field (`event_redactions`) hides it at read time, including SSE;
+the original value stays in `events.body` and in every backup. Physical erasure
+is an operator procedure, not an API endpoint:
+
+```bash
+npm run build
+DATABASE_URL=... npm run events:purge-redacted -- --dry-run
+DATABASE_URL=... npm run events:purge-redacted -- --game <game-id> --confirm
+```
+
+The script rewrites only the fields listed in `event_redactions`, inside one
+transaction with `SET LOCAL olb.event_purge = 'on'` so the append-only trigger
+allows the controlled update. It refuses to write without `--confirm`; the dry
+run prints how many events would change and writes nothing. Scores and stats
+do not change because the fold never reads free text.
+
+Run it when a legal erasure request must remove the stored value, not merely
+hide it. Backups are immutable copies: the original remains in every dump until
+that dump is rotated out. After a purge, delete or expire the affected backups
+per the retention policy in "Backups and restore", and record which dumps were
+destroyed. Erasure is not complete while a backup with the original value is
+still restorable.
+
 ## Deploy (local/tailnet)
 
 For a host that already has Node 22 and Postgres, `deploy/up.sh` builds and runs
@@ -342,6 +401,19 @@ log already folds to `scheduled`, so `game.start` is appended only when the scor
 answers `409`. Finishing uses the folded score unless `finalScore` is given;
 a provided score that disagrees with the fold is also a `409` and nothing is
 appended.
+
+### Pagination and request limits
+
+List and event endpoints accept optional `limit` and `offset` query parameters.
+Response bodies stay arrays; the unpaginated total is in the `X-Total-Count`
+header, which CORS exposes to browser clients. `GET /games` defaults to the 100
+most recent games, while league and admin lists stay unlimited unless a caller
+passes `limit`. Event reads keep `fromSeq` and accept `limit` (default and
+maximum 10000), so an existing client still receives the whole log; `limit=0`
+is rejected. The global JSON body limit is 1 MB. `/admin/import` gets 10 MB
+because it carries a whole organization bundle (seasons, teams, players, roster
+and games) in one request, still bounded rather than unlimited. A single event
+body is capped at 64 KiB and answers `413` above that.
 
 ## League domain
 
