@@ -272,6 +272,9 @@ demo passwords. `seed:full` additionally needs `SEED_ADMIN_PASSWORD` (and uses
 | `API_PORT` | `3001` | API listener and public URL port |
 | `WEB_PORT` | `3000` | Web listener and public URL port (portal and `/score`) |
 | `DATABASE_URL` | `postgres://postgres:olb@127.0.0.1:5432/olb` | API and seed connection string |
+| `PGSSL` | `0` | `true` enables TLS to Postgres; the server certificate is verified |
+| `PGSSL_REJECT_UNAUTHORIZED` | `1` | `false` disables certificate verification; throwaway environments only |
+| `PGSSL_CA` | — | Path to a PEM CA bundle used to verify a private Postgres certificate |
 | `SEED` | `0` | `1` runs both seed commands; requires the four passwords below |
 | `SEED_ADMIN_PASSWORD` | — | Password for the seeded organization admin (required when `SEED=1`) |
 | `SEED_NORTE_PASSWORD` | — | Password for the seeded competition admin |
@@ -349,6 +352,16 @@ The catalog is stored in Postgres next to the event log: organizations, seasons,
 competitions (leagues or divisions), teams, team seasons, players, roster entries
 and games. With `DATABASE_URL` set, the API runs the migrations on startup;
 without it the in-memory store is seeded on demand.
+
+### Postgres TLS
+
+`PGSSL=true` enables TLS and verifies the server certificate against the system
+trust store. `PGSSL_CA=/path/to/ca.pem` adds a private CA. Setting
+`PGSSL_REJECT_UNAUTHORIZED=false` turns verification off; it exists only for a
+disposable local database that cannot present a valid certificate, and it makes
+the connection vulnerable to a machine-in-the-middle. The API refuses to start
+when `PGSSL_CA` points at a file it cannot read.
+
 
 ```bash
 export DATABASE_URL=postgres://postgres:olb@localhost:5432/olb
@@ -440,8 +453,14 @@ and the redaction applies to members too. Field paths keep the API's existing
 Authentication is a Bearer token issued by `POST /auth/login` and kept as a
 SHA-256 hash in the `sessions` table. A session lasts seven days; logout revokes
 it. Email is matched case-insensitively. Passwords are stored with `scrypt`
-(`scrypt$<saltHex>$<hashHex>`), never in clear text, and no auth response
-includes the password hash. Responses under `/admin`, `/auth` and `/setup`, and
+using the OWASP cost (`N=131072, r=8, p=1`, about 0.3 s per verification) in a
+self-describing form, `scrypt$N=...,r=...,p=...$<saltHex>$<hashHex>`, never in
+clear text. A row written in the old three-part form still verifies and is
+re-hashed on the next successful login, so the cost increase forces no resets.
+Hashing and verification run asynchronously; a login for an unknown email pays
+the same verification before the generic `401`, so response time does not
+reveal whether an account exists. No auth response includes the password hash.
+Responses under `/admin`, `/auth` and `/setup`, and
 any request carrying an `Authorization` header, send
 `Cache-Control: no-store`; every response appends `Vary: Authorization`, and
 `X-Powered-By` is disabled.
