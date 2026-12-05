@@ -4,7 +4,7 @@ import type {
   SnapshotMessage,
   StateMessage,
 } from "@olb/contract/types/realtime";
-import { ReplaySubject, type Observable } from "rxjs";
+import { ReplaySubject, defer, finalize, type Observable } from "rxjs";
 import type { GameState } from "@olb/contract/domain";
 import { APP_CONFIG, loadConfig, type AppConfig } from "../config/config.js";
 import { GAME_STREAM_BUS, type GameStreamBus, type GameStreamBusMessage } from "./game-stream.bus.js";
@@ -28,8 +28,10 @@ export interface GameStreamUpdate {
 
 interface Stream {
   subject: ReplaySubject<GameStreamUpdate>;
-  /** Highest lastSeq delivered locally; used to drop duplicates and stale states. */
+  /** Highest lastSeq delivered locally; -1 means no state has been observed. */
   latestSeq: number;
+  /** Local subscribers; the map entry is dropped when this returns to zero. */
+  subscribers: number;
 }
 
 /**
@@ -80,7 +82,13 @@ export class GameStreamService implements OnModuleInit, OnModuleDestroy {
   }
 
   watch(gameId: string): Observable<GameStreamUpdate> {
-    return this.stream(gameId).subject.asObservable();
+    return defer(() => {
+      const stream = this.stream(gameId);
+      stream.subscribers += 1;
+      return stream.subject
+        .asObservable()
+        .pipe(finalize(() => this.release(gameId, stream)));
+    });
   }
 
   /**
@@ -92,20 +100,42 @@ export class GameStreamService implements OnModuleInit, OnModuleDestroy {
     stream.latestSeq = Math.max(stream.latestSeq, lastSeq);
   }
 
-  private accept(message: GameStreamBusMessage): void {
-    if (message.state.lastSeq <= 0) return;
+  /** Current cursor for a game, or 0 when nothing has been observed locally. */
+  currentSeq(gameId: string): number {
+    return this.streams.get(gameId)?.latestSeq ?? 0;
+  }
 
-    const stream = this.stream(message.gameId);
+  private accept(message: GameStreamBusMessage): void {
+    // State at seq 0 is a real append: an empty log and the first event both
+    // fold to lastSeq 0, so zero must not be treated as "no message".
+    if (message.state.lastSeq < 0) return;
+
+    // No local subscriber and no snapshot cursor: replaying this state would
+    // only allocate a per-game subject for a game nobody is watching.
+    const stream = this.streams.get(message.gameId);
+    if (stream === undefined) return;
     if (message.state.lastSeq <= stream.latestSeq) return;
 
     stream.latestSeq = message.state.lastSeq;
     stream.subject.next({ state: message.state });
   }
 
+  private release(gameId: string, stream: Stream): void {
+    if (this.streams.get(gameId) !== stream) return;
+    stream.subscribers = Math.max(0, stream.subscribers - 1);
+    if (stream.subscribers > 0) return;
+    this.streams.delete(gameId);
+    stream.subject.complete();
+  }
+
   private stream(gameId: string): Stream {
     let stream = this.streams.get(gameId);
     if (!stream) {
-      stream = { subject: new ReplaySubject<GameStreamUpdate>(1), latestSeq: 0 };
+      stream = {
+        subject: new ReplaySubject<GameStreamUpdate>(1),
+        latestSeq: -1,
+        subscribers: 0,
+      };
       this.streams.set(gameId, stream);
     }
     return stream;

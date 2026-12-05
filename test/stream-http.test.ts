@@ -119,6 +119,35 @@ describe("GET /games/:id/stream", () => {
     client.close();
   });
 
+  it("heartbeat carries the current seq", async () => {
+    const gameId = await startedGame();
+    const client = new SseClient(`${baseUrl}/games/${gameId}/stream`);
+    try {
+      await client.ready;
+      await client.next();
+
+      await post(`/games/${gameId}/events`).send(pitch("B")).expect(201);
+
+      let heartbeat: { type: string; seq: number; lastSeq: number } | null = null;
+      for (let index = 0; index < 4 && heartbeat === null; index += 1) {
+        const frame = (await client.next(5000)) as {
+          type: string;
+          seq: number;
+          lastSeq: number;
+        };
+        if (frame.type === "heartbeat") heartbeat = frame;
+      }
+
+      expect(heartbeat).toMatchObject({
+        type: "heartbeat",
+        seq: 1,
+        lastSeq: 1,
+      });
+    } finally {
+      client.close();
+    }
+  });
+
   it("emits a state message after the game is finished", async () => {
     const gameId = await startedGame();
     const client = new SseClient(`${baseUrl}/games/${gameId}/stream`);
@@ -190,7 +219,7 @@ describe("GET /games/:id/stream", () => {
       if (state.type === "state") {
         expect(state.state.lastSeq).toBe(state.lastSeq);
       }
-      expect(heartbeat).toMatchObject({ gameId, seq: 0, lastSeq: 0 });
+      expect(heartbeat).toMatchObject({ gameId, seq: 1, lastSeq: 1 });
     } finally {
       client?.close();
     }

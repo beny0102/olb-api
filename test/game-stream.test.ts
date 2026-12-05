@@ -48,6 +48,44 @@ describe("GameStreamService", () => {
     expect(received.map((entry) => entry.lastSeq)).toEqual([6]);
   });
 
+  it("delivers the first event at seq 0", async () => {
+    const { service, received } = await setup();
+
+    await service.publish("game-1", state(0));
+
+    expect(received.map((entry) => entry.lastSeq)).toEqual([0]);
+    expect(service.currentSeq("game-1")).toBe(0);
+  });
+
+  it("keeps the current cursor for heartbeats", async () => {
+    const { service } = await setup();
+
+    await service.publish("game-1", state(3));
+    expect(service.currentSeq("game-1")).toBe(3);
+
+    service.observe("game-1", 2);
+    expect(service.currentSeq("game-1")).toBe(3);
+  });
+
+  it("evicts a game stream when its last subscriber leaves", async () => {
+    const service = new GameStreamService(new MemoryGameStreamBus());
+    services.push(service);
+    await service.onModuleInit();
+    const streams = (service as unknown as { streams: Map<string, unknown> }).streams;
+
+    const first = service.watch("game-1").subscribe();
+    const second = service.watch("game-1").subscribe();
+    expect(streams.size).toBe(1);
+
+    first.unsubscribe();
+    expect(streams.size).toBe(1);
+    second.unsubscribe();
+    expect(streams.size).toBe(0);
+
+    await service.publish("game-1", state(1));
+    expect(streams.size).toBe(0);
+  });
+
   it("reports the bus mode and health", async () => {
     const { service } = await setup();
 

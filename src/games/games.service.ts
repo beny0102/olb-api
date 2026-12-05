@@ -501,12 +501,15 @@ export class GamesService {
       map((update) => this.streamMessage("state", id, update.state)),
     );
     const heartbeat = interval(heartbeatIntervalMs(this.config)).pipe(
-      map((): GameStreamHeartbeat => ({
-        type: "heartbeat",
-        gameId: id,
-        seq: snapshotState.lastSeq,
-        lastSeq: snapshotState.lastSeq,
-      })),
+      map((): GameStreamHeartbeat => {
+        const seq = this.stream.currentSeq(id);
+        return {
+          type: "heartbeat",
+          gameId: id,
+          seq,
+          lastSeq: seq,
+        };
+      }),
     );
     return merge(snapshot, updates, heartbeat);
   }
