@@ -46,6 +46,13 @@ export class MemoryEventStore implements EventStore {
     return record ? { ...record } : null;
   }
 
+  async claimGame(id: string, organizationId: string): Promise<GameRecord | null> {
+    const record = this.games.get(id);
+    if (!record || record.organizationId !== null) return null;
+    record.organizationId = organizationId;
+    return { ...record };
+  }
+
   async listGames(): Promise<GameRecord[]> {
     return [...this.games.values()]
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))

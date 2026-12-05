@@ -7,6 +7,7 @@ import { AppModule } from "../src/app.module.js";
 import { seedAuth } from "../src/auth/auth-seed.js";
 import { AUTH_STORE, type AuthStore } from "../src/auth/auth.store.js";
 import { GameNotFoundFilter } from "../src/filters/game-not-found.filter.js";
+import { claimLegacyGame } from "../src/games/game-claim.js";
 import { REDACTED_TEXT } from "../src/privacy/free-text.js";
 import {
   SEED_COMPETITION_IDS,
@@ -17,6 +18,7 @@ import {
 } from "../src/scripts/league-seed.js";
 import { LEAGUE_STORE, type LeagueStore } from "../src/store/league.store.js";
 import { PG_POOL } from "../src/store/pg.js";
+import { EVENT_STORE, type EventStore } from "../src/store/store.js";
 import { SseClient } from "./support/sse.js";
 import { TEST_SEED_PASSWORDS } from "./support/auth.js";
 
@@ -244,6 +246,35 @@ describe.skipIf(!enabled)("Postgres smoke", () => {
     expect(member.body.find((event: { type: string }) => event.type === "note")).toMatchObject({
       payload: { text: REDACTED_TEXT, tags: ["family"] },
     });
+  });
+
+  it("claims an orgless legacy game on Postgres", async () => {
+    const gameId = "0192f3d0-0000-7000-8000-000000000299";
+    const events = app.get<EventStore>(EVENT_STORE);
+    const league = app.get<LeagueStore>(LEAGUE_STORE);
+    await events.createGame({
+      id: gameId,
+      homeTeam: "Marlins",
+      awayTeam: "Tiburones",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    await post(`/games/${gameId}/start`).send({}).expect(403);
+
+    const claimed = await claimLegacyGame({
+      gameId,
+      organizationId: SEED_ORGANIZATION_ID,
+      events,
+      league,
+    });
+    expect(claimed.game.organizationId).toBe(SEED_ORGANIZATION_ID);
+    await post(`/games/${gameId}/start`).send({}).expect(201);
+
+    const row = await pool.query<{ organization_id: string }>(
+      `SELECT organization_id FROM games WHERE id = $1`,
+      [gameId],
+    );
+    expect(row.rows[0]?.organization_id).toBe(SEED_ORGANIZATION_ID);
   });
 
   it("supports catalog CRUD and roster import on Postgres", async () => {

@@ -195,8 +195,8 @@ describe("legacy game writes require auth and scopes", () => {
     await post(`/games/${created.body.id}/start`, tiburonesToken).send({}).expect(201);
   });
 
-  it("reserves unclaimed legacy games for organization admins", async () => {
-    const legacyId = "0192f3d0-0000-7000-8000-000000000205";
+  it("denies every write to an unclaimed legacy game", async () => {
+    const legacyId = "0192f3d0-0000-7000-8000-000000000299";
     await app.get<EventStore>(EVENT_STORE).createGame({
       id: legacyId,
       homeTeam: "Marlins",
@@ -205,7 +205,7 @@ describe("legacy game writes require auth and scopes", () => {
     });
 
     await post(`/games/${legacyId}/start`, tiburonesToken).send({}).expect(403);
-    await post(`/games/${legacyId}/start`, adminToken).send({}).expect(201);
+    await post(`/games/${legacyId}/start`, adminToken).send({}).expect(403);
   });
 });
 

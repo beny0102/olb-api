@@ -23,7 +23,8 @@
     "seed:full": "node dist/scripts/seed-full-game.js",
     "setup": "npm run build && node dist/scripts/setup.js",
     "league:export": "npm run build && node dist/scripts/league-export.js",
-    "league:import": "npm run build && node dist/scripts/league-import.js"
+    "league:import": "npm run build && node dist/scripts/league-import.js",
+    "games:claim": "npm run build && node dist/scripts/claim-game.js"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.0",

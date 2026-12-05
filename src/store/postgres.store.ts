@@ -119,6 +119,16 @@ export class PostgresEventStore implements EventStore {
     return row ? toRecord(row) : null;
   }
 
+  async claimGame(id: string, organizationId: string): Promise<GameRecord | null> {
+    const { rows } = await this.pool.query<GameRow>(
+      `UPDATE games SET organization_id = $2
+        WHERE id = $1 AND organization_id IS NULL
+      RETURNING id, home_team, away_team, scheduled_start, venue, created_at, seq, organization_id`,
+      [id, organizationId],
+    );
+    return rows[0] ? toRecord(rows[0]) : null;
+  }
+
   async listGames(): Promise<GameRecord[]> {
     const { rows } = await this.pool.query<GameRow>(
       `SELECT id, home_team, away_team, scheduled_start, venue, created_at, seq, organization_id

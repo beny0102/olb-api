@@ -27,7 +27,7 @@ function hasAnyMembershipRole(auth: AuthContext, roles: readonly Role[]): boolea
  * legacy row is still returned by `LeagueStore.getGame` with every league
  * link set to null. Only a row with at least one league link is catalogued.
  */
-function hasLeagueIdentity(game: LeagueGameRecord): boolean {
+export function hasLeagueIdentity(game: LeagueGameRecord): boolean {
   return (
     game.seasonId !== null ||
     game.competitionId !== null ||
@@ -39,9 +39,9 @@ function hasLeagueIdentity(game: LeagueGameRecord): boolean {
 /**
  * Authorizes the legacy game writes against the league catalog.
  *
- * A game with no league row is legacy: its event log is the only record and
- * there is no team or competition scope to check, so any scoring membership
- * is enough. A catalog game is checked against its season's organization,
+ * A game with no league row is legacy: its stamped organization decides the
+ * scope. An unclaimed legacy row is read-only until an operator assigns an
+ * organization. A catalog game is checked against its season's organization,
  * its competition and the two team seasons.
  */
 @Injectable()
@@ -128,12 +128,11 @@ export class GameAccessService {
       if (!legacy) throw new GameNotFoundError(gameId);
 
       // Legacy rows created before ownership was recorded have no
-      // organization to check. Only an organization admin may still write
-      // them; scoring roles of arbitrary organizations are refused.
+      // organization to check. They are read-only until an operator claims
+      // them; allowing any organization admin to write would cross tenants.
       if (legacy.organizationId === null) {
-        if (hasAnyMembershipRole(auth, ["org_admin"])) return;
         throw new ForbiddenException(
-          "legacy game has no organization; organization admin required",
+          "legacy game has no organization; claim it before writing",
         );
       }
 

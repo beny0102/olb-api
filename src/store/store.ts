@@ -70,6 +70,8 @@ export interface EventStore {
 
   createGame(input: CreateGameInput): Promise<GameRecord>;
   getGame(id: string): Promise<GameRecord | null>;
+  /** Assigns an organization to an unclaimed legacy game. */
+  claimGame(id: string, organizationId: string): Promise<GameRecord | null>;
   listGames(): Promise<GameRecord[]>;
   /** Deletes a game with its events, proposals and summary. */
   deleteGame(id: string): Promise<boolean>;
