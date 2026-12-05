@@ -163,15 +163,20 @@ export class RedisGameStreamBus implements GameStreamBus {
   }
 
   async health(): Promise<boolean> {
-    if (!this.publisher.isOpen) return false;
+    if (!this.publisher.isOpen || !this.subscriber.isOpen) return false;
+    const [publisher, subscriber] = await Promise.all([
+      this.ping(this.publisher, "publisher"),
+      this.ping(this.subscriber, "subscriber"),
+    ]);
+    return publisher && subscriber;
+  }
+
+  private async ping(client: RedisClientType, role: string): Promise<boolean> {
     try {
-      const reply = await withTimeout(
-        this.publisher.ping(),
-        REDIS_COMMAND_TIMEOUT_MS,
-      );
+      const reply = await withTimeout(client.ping(), REDIS_COMMAND_TIMEOUT_MS);
       return reply === "PONG";
     } catch (error) {
-      this.logger.warn(`redis ping failed: ${errorMessage(error)}`);
+      this.logger.warn(`redis ${role} ping failed: ${errorMessage(error)}`);
       return false;
     }
   }

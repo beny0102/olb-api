@@ -125,8 +125,13 @@ data already in Postgres is unaffected. The API health endpoint reports
 
 Each API process caps concurrent SSE streams at `SSE_MAX_CONNECTIONS` (default
 500) and each client address at `SSE_MAX_PER_IP` (default 20); a heartbeat frame
-goes out every `SSE_HEARTBEAT_MS` (default 15000). A connection over the global
+goes out every `SSE_HEARTBEAT_MS` (default 15000) and carries the game's current
+`seq` and `lastSeq`. Cursor `0` is valid: it is both an empty log before the
+first event and the cursor after the first event. A connection over the global
 cap gets `503`; an address over its own cap gets `429` with `Retry-After: 5`.
+The per-address bucket normalises an IPv6 client to its `/64` prefix and folds
+an IPv4-mapped IPv6 address (`::ffff:192.0.2.10`) back to IPv4, so one host
+cannot rotate interface identifiers to multiply its budget.
 The live viewer treats both as stream failures and falls back to 3-second
 polling (`src/components/live-game.tsx`), so a cap does not leave the page
 stalled. Probe a live game before raising the cap:
@@ -144,6 +149,133 @@ The 2026-11-23 local run with 500 streams split 250/250 across two replicas
 measured p95 44.6 ms across 10,500 frames, then 500 heartbeats in a 20-second
 idle soak with no stream errors. See
 [the SSE load report](https://github.com/beny0102/olb/blob/main/docs/sse-load-2026-11-23.md).
+
+## Configuration
+
+The API reads its environment once at boot through `src/config/config.ts`.
+That module validates every variable, collects all problems and exits with a
+per-variable list instead of starting half configured. A running process never
+re-reads configuration.
+
+| Variable | Default | Production |
+| --- | --- | --- |
+| `NODE_ENV` | `development` | Set to `production` |
+| `PORT` | `3000` | Optional; the image sets `3001` |
+| `DATABASE_URL` | memory store | **Required** |
+| `PGSSL` | `false` | Optional; `true` disables certificate verification |
+| `REDIS_URL` | memory bus | Optional |
+| `REQUIRE_REDIS` | `false` | Required when Redis is mandatory |
+| `CORS_ORIGIN` | localhost dev origins | **Required**, comma-separated, no `*` |
+| `TRUST_PROXY` | `false` | Only behind a proxy |
+| `SSE_MAX_CONNECTIONS` | `500` | Optional |
+| `SSE_MAX_PER_IP` | `20` | Optional |
+| `SSE_HEARTBEAT_MS` | `15000` | Optional, minimum `1000` |
+| `INSTANCE_ID` | `HOSTNAME` or a random id | Optional; set per replica |
+| `SETUP_TOKEN` / `SETUP_TOKEN_FILE` | unset | Optional, first-run setup only |
+| `ALLOW_KNOWN_DEMO_PASSWORDS` | `false` | Only as a temporary risk acknowledgement |
+| `METRICS_ENABLED` | `false` | Optional |
+| `METRICS_TOKEN` | unset | Optional bearer token for `/metrics` |
+| `LOG_LEVEL` | `error,warn,log` | Optional; any subset of `fatal,error,warn,log,debug,verbose` |
+
+Booleans accept `1/0` or `true/false`. `TRUST_PROXY` accepts `true` or `1` for
+exactly one proxy hop, `false` or `0` to ignore forwarding headers, and a
+positive integer up to 32 for that many trusted hops. Set the hop count to the
+number of proxies that append to `X-Forwarded-For` in front of this process:
+`1` for a single gateway or reverse proxy, `2` when a CDN fronts that gateway.
+Leaving it unset while behind a proxy makes every request appear to come from
+the proxy, collapsing the login and SSE per-IP budgets onto one address.
+
+Express takes the socket address and then trusts the rightmost
+`TRUST_PROXY` entries of `X-Forwarded-For`; it does not trust the leftmost
+client-supplied value by itself. Count only proxies operated by the deployment:
+`1` for the compose Caddy gateway, `2` when a CDN fronts Caddy. If any path can
+reach the API without passing through that chain, keep `TRUST_PROXY=false`:
+otherwise a direct client can forge `X-Forwarded-For` and choose its login and
+SSE bucket.
+
+## Observability
+
+Every request gets an `X-Request-Id`: a client value matching
+`[A-Za-z0-9][A-Za-z0-9._:-]{7,127}` is echoed, anything else is replaced by a
+generated UUID. The API writes one JSON line per request with `level`,
+`timestamp`, `requestId`, `method`, `path`, `status` and `durationMs`; bodies,
+query strings, authorization headers, tokens, emails and names are never
+logged. Set `LOG_LEVEL` to a comma-separated subset of
+`fatal,error,warn,log,debug,verbose` to change verbosity.
+
+`GET /metrics` is disabled by default and answers `404` until the deployment
+sets `METRICS_ENABLED=1`. It exports Prometheus text with request counts by
+method, route pattern and status, the number of active SSE streams on this
+process and the event append counter. When `METRICS_TOKEN` is set, scrape with
+`Authorization: Bearer <token>` or `X-Metrics-Token: <token>`:
+
+```bash
+curl -fsS -H "Authorization: Bearer $METRICS_TOKEN" \
+  http://127.0.0.1:3001/metrics
+```
+
+Liveness is `GET /health/live` (the process answered). Readiness is
+`GET /health/ready` and checks the event store, the migration ledger and, when
+Redis is configured, both the publisher and the subscriber. `GET /health`
+keeps its existing payload but uses the same readiness status code, so the
+Docker and compose healthchecks (`wget /health`) fail a replica that cannot
+read its own log or reach Redis.
+
+League list and standings reads load every game log and every stored summary
+in two batched queries instead of one or two queries per game. The project
+deliberately keeps no in-process cache for these views: SSE only reports games
+with a local subscriber, while another replica or the summary import path can
+change a game without notifying this process. A TTL cache would therefore serve
+a stale score, and a correct cache needs cross-replica invalidation, which is
+outside this phase. Measure the current shape with
+`test/postgres-league-batching.test.ts`; on the seeded eight-game league
+`GET /seasons/:id/games` fell from 18 queries to 4 and
+`GET /seasons/:id/standings` from 21 to 7.
+
+## Audit log
+
+`006_audit_log` stores one row per sensitive operation: `consent.grant`,
+`consent.revoke`, `event.redact`, `export.identified`, `guardian.erase`,
+`player.delete`, `player.force_delete` and `user.unlock`. Rows carry the actor,
+the owning organization, the action, a target and a small JSON metadata object;
+names, emails, guardian details, free text and reasons are never copied into
+metadata. Deleting a player does not delete the audit history.
+
+`AuditLog.record(input)` is the only write API. Nest services inject it and call
+it after the operation succeeds:
+
+```ts
+constructor(private readonly audit: AuditLog) {}
+
+await this.audit.record({
+  actorUserId: auth.user.id,
+  organizationId,
+  action: "user.unlock",
+  targetType: "user",
+  targetId: userId,
+  metadata: { source: "operator" }, // scalar fields only; PII-like keys are dropped
+});
+```
+
+`GET /admin/audit-log?limit=50&offset=0` returns the newest entries for the
+organizations where the caller is an `org_admin`, not every organization.
+`limit` is 1 to 200 and `offset` is non-negative. The read is intentionally
+separate from the write path: an audit failure fails the operation rather than
+silently dropping the record.
+
+Audit rows are not pruned automatically and are not part of player erasure.
+Include the table in backups. If a legal retention window requires deletion,
+archive the rows first and treat removing them as an explicit operator action,
+because the table is evidence of past access and consent changes.
+
+Request bodies are validated in explicit helpers (`parseForce`, UUIDv7 checks,
+event parsing through `@olb/contract`, and the per-field parsers in each
+service), not through a global DTO `ValidationPipe`. The API accepts an open
+event contract and has several routes whose payload is deliberately
+pass-through, so a global DTO layer would either reject valid unknown fields or
+duplicate the contract's own validation. New routes follow the same pattern:
+validate at the boundary, return a 400 with a field-specific message, and keep
+the contract parser authoritative.
 
 Back up Postgres only; Redis holds no durable game data. In the scaled project
 the database container is `olb-scaled-db-1`:
@@ -381,7 +513,11 @@ in `/score` on the web origin and move through its Export/Import controls.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/health` | Liveness, contract version, active storage |
+| GET | `/health` | Readiness status, contract version, active storage (compose healthcheck) |
+| GET | `/health/live` | Process liveness, always `200` when the API answers |
+| GET | `/health/ready` | Database, migrations and configured realtime dependencies |
+| GET | `/metrics` | Prometheus text when `METRICS_ENABLED=1`; optional token |
+| GET | `/admin/audit-log?limit=&offset=` | Newest audit rows for the caller's organizations |
 | POST | `/games` | Schedule a game (`scheduled`, no event appended) |
 | GET | `/games` | List recent games |
 | POST | `/games/:id/start` | Append `game.start` and make the game live |

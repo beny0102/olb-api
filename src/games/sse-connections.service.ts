@@ -1,18 +1,15 @@
 import {
   HttpException,
   HttpStatus,
+  Inject,
   Injectable,
+  Optional,
   ServiceUnavailableException,
 } from "@nestjs/common";
+import { APP_CONFIG, loadConfig, type AppConfig } from "../config/config.js";
+import { normalizeClientIp } from "./client-ip.js";
 
-const DEFAULT_MAX_CONNECTIONS = 500;
-const DEFAULT_MAX_CONNECTIONS_PER_IP = 20;
 const RETRY_AFTER_SECONDS = 5;
-
-function configuredPositive(name: string, fallback: number): number {
-  const parsed = Number(process.env[name] ?? fallback);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
-}
 
 /** Thrown when one client address already holds its share of stream slots. */
 export class SsePerIpLimitException extends HttpException {
@@ -36,40 +33,42 @@ export class SsePerIpLimitException extends HttpException {
  */
 @Injectable()
 export class SseConnectionsService {
-  readonly max = configuredPositive(
-    "SSE_MAX_CONNECTIONS",
-    DEFAULT_MAX_CONNECTIONS,
-  );
-  readonly maxPerIp = configuredPositive(
-    "SSE_MAX_PER_IP",
-    DEFAULT_MAX_CONNECTIONS_PER_IP,
-  );
+  readonly max: number;
+  readonly maxPerIp: number;
   private active = 0;
   private readonly activeByIp = new Map<string, number>();
 
+  constructor(
+    @Optional() @Inject(APP_CONFIG) config: AppConfig = loadConfig(),
+  ) {
+    this.max = config.sseMaxConnections;
+    this.maxPerIp = config.sseMaxPerIp;
+  }
+
   acquire(ip: string): () => void {
+    const key = normalizeClientIp(ip);
     if (this.active >= this.max) {
       throw new ServiceUnavailableException(
         "SSE connection limit reached; use polling",
       );
     }
 
-    const current = this.activeByIp.get(ip) ?? 0;
+    const current = this.activeByIp.get(key) ?? 0;
     if (current >= this.maxPerIp) {
       throw new SsePerIpLimitException(RETRY_AFTER_SECONDS);
     }
 
     this.active += 1;
-    this.activeByIp.set(ip, current + 1);
+    this.activeByIp.set(key, current + 1);
 
     let released = false;
     return () => {
       if (released) return;
       released = true;
       this.active = Math.max(0, this.active - 1);
-      const remaining = (this.activeByIp.get(ip) ?? 1) - 1;
-      if (remaining <= 0) this.activeByIp.delete(ip);
-      else this.activeByIp.set(ip, remaining);
+      const remaining = (this.activeByIp.get(key) ?? 1) - 1;
+      if (remaining <= 0) this.activeByIp.delete(key);
+      else this.activeByIp.set(key, remaining);
     };
   }
 

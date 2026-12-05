@@ -1,7 +1,11 @@
+import { APP_INTERCEPTOR } from "@nestjs/core";
 import { Module } from "@nestjs/common";
 import { APP_FILTER } from "@nestjs/core";
 import type pg from "pg";
 import { AdminController } from "./admin/admin.controller.js";
+import { AuditController } from "./audit/audit.controller.js";
+import { AuditLog } from "./audit/audit-log.service.js";
+import { AUDIT_STORE, MemoryAuditStore, PostgresAuditStore, type AuditLogStore } from "./audit/audit.store.js";
 import { AdminService } from "./admin/admin.service.js";
 import { CatalogAccessService } from "./admin/catalog-access.service.js";
 import { AuthController } from "./auth/auth.controller.js";
@@ -16,8 +20,10 @@ import { AUTH_STORE, type AuthStore } from "./auth/auth.store.js";
 import { MemoryAuthStore } from "./auth/memory-auth.store.js";
 import { PostgresAuthStore } from "./auth/postgres-auth.store.js";
 import { ScopesService } from "./auth/scopes.js";
+import { APP_CONFIG, loadConfig, type AppConfig } from "./config/config.js";
 import { HealthController } from "./health.controller.js";
 import { DatabaseErrorFilter } from "./filters/database-error.filter.js";
+import { ReadinessService } from "./health/readiness.service.js";
 import { GameAccessService } from "./games/game-access.service.js";
 import { GamesController } from "./games/games.controller.js";
 import { GamesService } from "./games/games.service.js";
@@ -55,6 +61,9 @@ import { UsersController } from "./users/users.controller.js";
 import { UsersService } from "./users/users.service.js";
 import { TransferController } from "./transfer/transfer.controller.js";
 import { TransferService } from "./transfer/transfer.service.js";
+import { MetricsController } from "./observability/metrics.controller.js";
+import { MetricsService } from "./observability/metrics.service.js";
+import { RequestLoggingInterceptor } from "./observability/request-logging.interceptor.js";
 
 @Module({
   controllers: [
@@ -65,23 +74,33 @@ import { TransferService } from "./transfer/transfer.service.js";
     LeagueController,
     AuthController,
     AdminController,
+    AuditController,
     SetupController,
     UsersController,
     TransferController,
     PrivacyController,
+    MetricsController,
   ],
   providers: [
+    {
+      provide: APP_CONFIG,
+      useFactory: (): AppConfig => loadConfig(),
+    },
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: RequestLoggingInterceptor,
+    },
     { provide: APP_FILTER, useClass: DatabaseErrorFilter },
+    MetricsService,
     GamesService,
+    ReadinessService,
     GameAccessService,
     PrivacyService,
     {
       provide: GAME_STREAM_BUS,
-      useFactory: () =>
-        createGameStreamBus(
-          process.env.REDIS_URL,
-          process.env.REQUIRE_REDIS === "1",
-        ),
+      inject: [APP_CONFIG],
+      useFactory: (config: AppConfig) =>
+        createGameStreamBus(config.redisUrl ?? undefined, config.requireRedis),
     },
     GameStreamService,
     SseConnectionsService,
@@ -91,10 +110,11 @@ import { TransferService } from "./transfer/transfer.service.js";
     AuthService,
     {
       provide: LOGIN_RATE_LIMITER,
-      useFactory: async () => {
+      inject: [APP_CONFIG],
+      useFactory: async (config: AppConfig) => {
         const limiter = createLoginRateLimiter(
-          process.env.REDIS_URL,
-          process.env.REQUIRE_REDIS === "1",
+          config.redisUrl ?? undefined,
+          config.requireRedis,
         );
         await limiter.start();
         return limiter;
@@ -102,10 +122,11 @@ import { TransferService } from "./transfer/transfer.service.js";
     },
     {
       provide: SETUP_RATE_LIMITER,
-      useFactory: async () => {
+      inject: [APP_CONFIG],
+      useFactory: async (config: AppConfig) => {
         const limiter = createLoginRateLimiter(
-          process.env.REDIS_URL,
-          process.env.REQUIRE_REDIS === "1",
+          config.redisUrl ?? undefined,
+          config.requireRedis,
           {
             windowMs: 60_000,
             maxPerIdentity: 5,
@@ -126,6 +147,7 @@ import { TransferService } from "./transfer/transfer.service.js";
     ScopesService,
     CatalogAccessService,
     AdminService,
+    AuditLog,
     MembershipScopeService,
     SetupService,
     UsersService,
@@ -136,11 +158,18 @@ import { TransferService } from "./transfer/transfer.service.js";
     },
     {
       provide: PG_POOL,
-      useFactory: async (): Promise<pg.Pool | null> => {
-        const url = process.env.DATABASE_URL;
+      inject: [APP_CONFIG],
+      useFactory: async (config: AppConfig): Promise<pg.Pool | null> => {
+        const url = config.databaseUrl;
         if (!url) return null;
 
-        const pool = createPool(url);
+        const ssl = config.pgSsl
+          ? {
+              rejectUnauthorized: config.pgSslRejectUnauthorized,
+              ...(config.pgSslCa ? { ca: config.pgSslCa } : {}),
+            }
+          : undefined;
+        const pool = createPool(url, ssl);
         await runMigrations(pool);
         return pool;
       },
@@ -162,6 +191,12 @@ import { TransferService } from "./transfer/transfer.service.js";
       inject: [PG_POOL],
       useFactory: (pool: pg.Pool | null): AuthStore =>
         pool ? new PostgresAuthStore(pool) : new MemoryAuthStore(),
+    },
+    {
+      provide: AUDIT_STORE,
+      inject: [PG_POOL],
+      useFactory: (pool: pg.Pool | null): AuditLogStore =>
+        pool ? new PostgresAuditStore(pool) : new MemoryAuditStore(),
     },
   ],
 })

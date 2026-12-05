@@ -251,6 +251,26 @@ export class PostgresEventStore implements EventStore {
     return rows[0]?.count ?? 0;
   }
 
+  async listEventsForGames(
+    gameIds: readonly string[],
+  ): Promise<Map<string, StoredEvent[]>> {
+    const byGame = new Map<string, StoredEvent[]>(
+      gameIds.map((gameId) => [gameId, []]),
+    );
+    if (gameIds.length === 0) return byGame;
+
+    const { rows } = await this.pool.query<{ game_id: string; body: StoredEvent }>(
+      `SELECT game_id, body FROM events
+        WHERE game_id = ANY($1::uuid[])
+        ORDER BY game_id ASC, seq ASC`,
+      [[...gameIds]],
+    );
+    for (const row of rows) {
+      byGame.get(row.game_id)?.push(row.body);
+    }
+    return byGame;
+  }
+
   async findEventById(id: string): Promise<StoredEvent | null> {
     const { rows } = await this.pool.query<{ body: StoredEvent }>(
       `SELECT body FROM events WHERE body->>'id' = $1 LIMIT 1`,

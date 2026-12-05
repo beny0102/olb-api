@@ -1,30 +1,45 @@
 import "reflect-metadata";
+import { ConsoleLogger, Logger } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import { json as jsonBody } from "express";
 import { AppModule } from "./app.module.js";
-import { CORS_EXPOSED_HEADERS, resolveCorsOrigins } from "./cors.js";
+import { ConfigError, loadConfig } from "./config/config.js";
+import { CORS_EXPOSED_HEADERS } from "./cors.js";
 import { GameNotFoundFilter } from "./filters/game-not-found.filter.js";
 import { configureSecurity } from "./security-headers.js";
 
 async function bootstrap(): Promise<void> {
+  let config;
+  try {
+    config = loadConfig();
+  } catch (error) {
+    if (error instanceof ConfigError) {
+      process.stderr.write(
+        `olb-api cannot start: ${error.message}\n` +
+          "Fix the environment and start the process again.\n",
+      );
+      process.exit(1);
+    }
+    throw error;
+  }
+
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
-    logger: ["error", "warn", "log"],
+    logger: new ConsoleLogger({
+      json: true,
+      logLevels: [...config.logLevels],
+    }),
   });
 
-  const corsOrigins = resolveCorsOrigins();
   app.enableCors({
-    origin: corsOrigins,
+    origin: config.corsOrigins,
     exposedHeaders: [...CORS_EXPOSED_HEADERS],
   });
   configureSecurity(app);
   // Behind the scaled gateway the client IP is in X-Forwarded-For. Only trust
   // it when explicitly configured; a direct deployment must not trust it.
-  const trustProxy = process.env.TRUST_PROXY;
-  if (trustProxy === "true" || trustProxy === "1") {
-    app.set("trust proxy", 1);
-  } else if (trustProxy && /^[1-9]\d*$/.test(trustProxy)) {
-    app.set("trust proxy", Number(trustProxy));
+  if (config.trustProxyHops !== false) {
+    app.set("trust proxy", config.trustProxyHops);
   }
   // League import is the only endpoint that legitimately carries a whole
   // season: every roster entry, game summary and redaction. 10 MB holds a
@@ -34,9 +49,8 @@ async function bootstrap(): Promise<void> {
   app.useGlobalFilters(new GameNotFoundFilter());
   app.enableShutdownHooks();
 
-  const port = Number(process.env.PORT ?? 3000);
-  await app.listen(port);
-  console.log(`olb-api listening on :${port}`);
+  await app.listen(config.port);
+  Logger.log(`olb-api listening on :${config.port}`, "bootstrap");
 }
 
 await bootstrap();

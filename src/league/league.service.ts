@@ -170,7 +170,7 @@ export class LeagueService {
     const season = await this.requireSeason(seasonId);
     await this.optionalCompetition(season.id, competitionId);
     const games = await this.league.listGames(season.id, competitionId, page);
-    return Promise.all(games.map((game) => this.gameView(game)));
+    return this.gameViews(games);
   }
 
   countGames(seasonId: string, competitionId?: string): Promise<number> {
@@ -181,10 +181,12 @@ export class LeagueService {
     assertLeagueId(id, "game");
     const game = await this.league.getGame(id);
     if (!game) throw new NotFoundException(`game ${id} not found`);
-    return {
-      game: await this.gameView(game),
-      summary: await this.league.getGameSummary(game.id),
-    };
+
+    const [events, summary] = await Promise.all([
+      this.events.listEvents(game.id, 0),
+      this.league.getGameSummary(game.id),
+    ]);
+    return { game: this.gameViewFrom(game, events, summary), summary };
   }
 
   async getStandings(seasonId: string, competitionId?: string): Promise<StandingGroup[]> {
@@ -195,7 +197,7 @@ export class LeagueService {
       ? [selected]
       : await this.league.listCompetitions(season.id);
     const games = await this.league.listGames(season.id, selected?.id);
-    const views = await Promise.all(games.map((game) => this.gameView(game)));
+    const views = await this.gameViews(games);
 
     const groups: StandingGroup[] = [];
     for (const competition of competitions) {
@@ -250,16 +252,46 @@ export class LeagueService {
   }
 
   /**
+   * Builds every row with two batched reads instead of per-game queries. The
+   * summary batch only covers games whose log cannot answer on its own.
+   */
+  private async gameViews(games: readonly LeagueGameRecord[]): Promise<LeagueGameView[]> {
+    if (games.length === 0) return [];
+
+    const eventsByGame = await this.events.listEventsForGames(games.map((game) => game.id));
+    const summaryIds = games
+      .filter((game) => {
+        const events = eventsByGame.get(game.id) ?? [];
+        return !(game.coverage === "full" && events.length > 0);
+      })
+      .map((game) => game.id);
+    const summaries =
+      summaryIds.length > 0
+        ? await this.league.listGameSummaries(summaryIds)
+        : new Map<string, GameSummaryRecord>();
+
+    return games.map((game) =>
+      this.gameViewFrom(
+        game,
+        eventsByGame.get(game.id) ?? [],
+        summaries.get(game.id) ?? null,
+      ),
+    );
+  }
+
+  /**
    * One row per game: `full` coverage prefers the log, `summary` / `external`
    * prefer the stored score, and a game with neither remains scheduled.
    */
-  private async gameView(game: LeagueGameRecord): Promise<LeagueGameView> {
-    const events = await this.events.listEvents(game.id, 0);
+  private gameViewFrom(
+    game: LeagueGameRecord,
+    events: readonly StoredEvent[],
+    summary: GameSummaryRecord | null,
+  ): LeagueGameView {
     if (game.coverage === "full" && events.length > 0) {
       return this.foldedView(game, events);
     }
 
-    const summary = await this.league.getGameSummary(game.id);
     if (summary && summary.homeScore !== null && summary.awayScore !== null) {
       return {
         ...game,

@@ -58,6 +58,7 @@ describe.skipIf(!databaseUrl)("migrations and seed (postgres)", () => {
       "005c_session_expiry",
       "005d_membership_cleanup",
       "005e_game_seq",
+      "006_audit_log",
     ];
     expect(await runMigrations(pool)).toEqual(expectedMigrations);
     expect(await runMigrations(pool)).toEqual([]);
@@ -212,12 +213,13 @@ describe.skipIf(!databaseUrl)("migrations and seed (postgres)", () => {
         "005c_session_expiry",
         "005d_membership_cleanup",
         "005e_game_seq",
+        "006_audit_log",
       ]);
 
       const { rows } = await first.query<{ count: number }>(
         `SELECT count(*)::int AS count FROM schema_migrations`,
       );
-      expect(rows[0]?.count).toBe(9);
+      expect(rows[0]?.count).toBe(10);
     } finally {
       await first.end();
       await second.end();

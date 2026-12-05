@@ -16,6 +16,7 @@ let token: string;
 
 beforeAll(async () => {
   delete process.env.DATABASE_URL;
+  process.env.SSE_HEARTBEAT_MS = "1000";
 
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
   app = moduleRef.createNestApplication();
@@ -28,6 +29,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  delete process.env.SSE_HEARTBEAT_MS;
   await app.close();
 });
 
@@ -117,6 +119,35 @@ describe("GET /games/:id/stream", () => {
     client.close();
   });
 
+  it("heartbeat carries the current seq", async () => {
+    const gameId = await startedGame();
+    const client = new SseClient(`${baseUrl}/games/${gameId}/stream`);
+    try {
+      await client.ready;
+      await client.next();
+
+      await post(`/games/${gameId}/events`).send(pitch("B")).expect(201);
+
+      let heartbeat: { type: string; seq: number; lastSeq: number } | null = null;
+      for (let index = 0; index < 4 && heartbeat === null; index += 1) {
+        const frame = (await client.next(5000)) as {
+          type: string;
+          seq: number;
+          lastSeq: number;
+        };
+        if (frame.type === "heartbeat") heartbeat = frame;
+      }
+
+      expect(heartbeat).toMatchObject({
+        type: "heartbeat",
+        seq: 1,
+        lastSeq: 1,
+      });
+    } finally {
+      client.close();
+    }
+  });
+
   it("emits a state message after the game is finished", async () => {
     const gameId = await startedGame();
     const client = new SseClient(`${baseUrl}/games/${gameId}/stream`);
@@ -160,8 +191,6 @@ describe("GET /games/:id/stream", () => {
   });
 
   it("emits only frames that validate as contract realtime messages", async () => {
-    const previousHeartbeat = process.env.SSE_HEARTBEAT_MS;
-    process.env.SSE_HEARTBEAT_MS = "1000";
     let client: SseClient | null = null;
     try {
       const gameId = await startedGame();
@@ -190,11 +219,9 @@ describe("GET /games/:id/stream", () => {
       if (state.type === "state") {
         expect(state.state.lastSeq).toBe(state.lastSeq);
       }
-      expect(heartbeat).toMatchObject({ gameId, seq: 0, lastSeq: 0 });
+      expect(heartbeat).toMatchObject({ gameId, seq: 1, lastSeq: 1 });
     } finally {
       client?.close();
-      if (previousHeartbeat === undefined) delete process.env.SSE_HEARTBEAT_MS;
-      else process.env.SSE_HEARTBEAT_MS = previousHeartbeat;
     }
   });
 

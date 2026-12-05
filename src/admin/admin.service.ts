@@ -8,6 +8,7 @@ import {
   Optional,
 } from "@nestjs/common";
 import type { Pool } from "pg";
+import { AuditLog } from "../audit/audit-log.service.js";
 import type { AuthContext } from "../auth/auth.service.js";
 import { uuidv7 } from "../domain/uuid7.js";
 import {
@@ -90,6 +91,7 @@ export class AdminService {
     @Inject(ScopesService) private readonly scopes: ScopesService,
     @Inject(CatalogAccessService) private readonly access: CatalogAccessService,
     @Inject(EVENT_STORE) private readonly events: EventStore,
+    @Inject(AuditLog) private readonly audit: AuditLog,
     @Optional() @Inject(PG_POOL) private readonly pool: Pool | null = null,
   ) {}
 
@@ -590,7 +592,7 @@ export class AdminService {
     const input = assertObject(body);
     assertKnownFields(input, ["guardianName", "relationship"]);
     try {
-      return await this.league.createNameConsent({
+      const consent = await this.league.createNameConsent({
         id: uuidv7(),
         playerId: player.id,
         scope: "public_name",
@@ -600,6 +602,15 @@ export class AdminService {
         revokedAt: null,
         recordedBy: auth.user.id,
       });
+      await this.audit.record({
+        actorUserId: auth.user.id,
+        organizationId: player.organizationId,
+        action: "consent.grant",
+        targetType: "player",
+        targetId: player.id,
+        metadata: { playerId: player.id, scope: "public_name" },
+      });
+      return consent;
     } catch (error) {
       if ((error as { code?: string }).code === "23505") {
         throw new ConflictException("player already has an active public-name consent");
@@ -616,6 +627,14 @@ export class AdminService {
       player.id,
       new Date().toISOString(),
     );
+    await this.audit.record({
+      actorUserId: auth.user.id,
+      organizationId: player.organizationId,
+      action: "consent.revoke",
+      targetType: "player",
+      targetId: player.id,
+      metadata: { playerId: player.id, revoked },
+    });
     return { playerId: player.id, namePublic: false, revoked };
   }
 
@@ -630,6 +649,14 @@ export class AdminService {
     }
 
     const cleared = await this.league.clearGuardianData(player.id);
+    await this.audit.record({
+      actorUserId: auth.user.id,
+      organizationId: player.organizationId,
+      action: "guardian.erase",
+      targetType: "player",
+      targetId: player.id,
+      metadata: { playerId: player.id, cleared },
+    });
     return { playerId: player.id, namePublic: player.namePublic, cleared };
   }
 
@@ -652,6 +679,14 @@ export class AdminService {
     if (!(await this.league.deletePlayer(player.id))) {
       throw new NotFoundException(`player ${id} not found`);
     }
+    await this.audit.record({
+      actorUserId: auth.user.id,
+      organizationId: player.organizationId,
+      action: force ? "player.force_delete" : "player.delete",
+      targetType: "player",
+      targetId: player.id,
+      metadata: { force, rosterEntriesDeleted },
+    });
     return { deleted: true, rosterEntriesDeleted };
   }
 

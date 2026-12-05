@@ -1160,6 +1160,21 @@ export class PostgresLeagueStore implements LeagueStore {
     return rows[0] ? toGameSummary(rows[0]) : null;
   }
 
+  async listGameSummaries(
+    gameIds: readonly string[],
+  ): Promise<Map<string, GameSummaryRecord>> {
+    const summaries = new Map<string, GameSummaryRecord>();
+    if (gameIds.length === 0) return summaries;
+
+    const { rows } = await this.db.query<GameSummaryRow>(
+      `SELECT game_id, home_score, away_score, linescore, team_box, source, updated_at
+         FROM game_summaries WHERE game_id = ANY($1::uuid[])`,
+      [[...gameIds]],
+    );
+    for (const row of rows) summaries.set(row.game_id, toGameSummary(row));
+    return summaries;
+  }
+
   async getGame(id: string): Promise<LeagueGameRecord | null> {
     const { rows } = await this.db.query<GameRow>(`${GAME_SELECT} WHERE g.id = $1`, [id]);
     return rows[0] ? toGame(rows[0]) : null;

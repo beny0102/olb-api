@@ -101,6 +101,12 @@ export interface EventStore {
   listEvents(gameId: string, fromSeq: number, limit?: number): Promise<StoredEvent[]>;
   countEvents(gameId: string, fromSeq?: number): Promise<number>;
 
+  /**
+   * Loads the full event log of several games in one query. The result has an
+   * entry (possibly empty) for every requested game id.
+   */
+  listEventsForGames(gameIds: readonly string[]): Promise<Map<string, StoredEvent[]>>;
+
   /** Looks up one event by its client-visible id, across every game. */
   findEventById(id: string): Promise<StoredEvent | null>;
 
