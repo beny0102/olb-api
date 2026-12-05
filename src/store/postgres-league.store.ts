@@ -1,3 +1,4 @@
+import { PostgresAuditStore } from "../audit/audit.store.js";
 import { uuidv7 } from "../domain/uuid7.js";
 import { isConnectionSource, type Queryable } from "./queryable.js";
 import type {
@@ -28,6 +29,7 @@ import type {
   TeamSeasonInput,
   TeamSeasonRecord,
 } from "./league.store.js";
+import type { StoreTransactionContext } from "./transaction.js";
 
 interface OrganizationRow {
   id: string;
@@ -1188,6 +1190,12 @@ export class PostgresLeagueStore implements LeagueStore {
     return (rowCount ?? 0) > 0;
   }
 
+  async lockImportScope(organizationId: string): Promise<void> {
+    await this.db.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [
+      `league-import:${organizationId}`,
+    ]);
+  }
+
   async importRoster(input: RosterImportInput): Promise<RosterImportResult> {
     const result: RosterImportResult = {
       dryRun: input.dryRun,
@@ -1328,9 +1336,16 @@ export class PostgresLeagueStore implements LeagueStore {
     return rowCount ?? 0;
   }
 
-  async transaction<T>(fn: (store: LeagueStore) => Promise<T>): Promise<T> {
-    if (this.transactional) return fn(this);
-    return this.inTransaction(async (db) => fn(new PostgresLeagueStore(db, true)));
+  async transaction<T>(
+    fn: (store: LeagueStore, context: StoreTransactionContext) => Promise<T>,
+  ): Promise<T> {
+    const context = (db: Queryable): StoreTransactionContext => ({
+      audit: new PostgresAuditStore(db),
+    });
+    if (this.transactional) return fn(this, context(this.db));
+    return this.inTransaction(async (db) =>
+      fn(new PostgresLeagueStore(db, true), context(db)),
+    );
   }
 
   /**

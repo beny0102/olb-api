@@ -1,6 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import { uuidv7 } from "../domain/uuid7.js";
 import { UniqueViolationError } from "./errors.js";
+import type { StoreTransactionContext } from "./transaction.js";
 import type {
   CompetitionInput,
   CompetitionRecord,
@@ -656,6 +657,10 @@ export class MemoryLeagueStore implements LeagueStore {
     return this.games.has(id);
   }
 
+  async lockImportScope(organizationId: string): Promise<void> {
+    void organizationId;
+  }
+
   async importRoster(input: RosterImportInput): Promise<RosterImportResult> {
     const result: RosterImportResult = {
       dryRun: input.dryRun,
@@ -755,7 +760,9 @@ export class MemoryLeagueStore implements LeagueStore {
     return archived;
   }
 
-  async transaction<T>(fn: (store: LeagueStore) => Promise<T>): Promise<T> {
+  async transaction<T>(
+    fn: (store: LeagueStore, context: StoreTransactionContext) => Promise<T>,
+  ): Promise<T> {
     const snapshot = {
       organizations: cloneMap(this.organizations),
       seasons: cloneMap(this.seasons),
@@ -770,7 +777,7 @@ export class MemoryLeagueStore implements LeagueStore {
     };
 
     try {
-      return await fn(this);
+      return await fn(this, { audit: null });
     } catch (error) {
       restoreMap(this.organizations, snapshot.organizations);
       restoreMap(this.seasons, snapshot.seasons);

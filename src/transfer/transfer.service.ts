@@ -239,14 +239,20 @@ export class TransferService {
     }
 
     const result = await this.league.transaction(async (store) => {
-      const lockedGames = new Set<string>();
-      // Compute the scored set under the same row locks the import update will
-      // use. An append that commits first is then visible; one that arrives
-      // later waits for this transaction and lands on the imported row.
+      // One import at a time per organization: two concurrent imports cannot
+      // both create the same new games, and each serialises its own row locks.
+      await store.lockImportScope(organization.id);
+      // The pre-lock scan already saw committed events. Recompute the rest
+      // under the same row locks the import update will use: an append that
+      // commits first is visible, one that arrives later waits for this
+      // transaction and lands on the imported row.
+      const lockedGames = new Set(gamesWithEvents);
       const gameIds = [...new Set(bundle.games.map((game) => game.id))].sort();
       for (const gameId of gameIds) {
-        await store.lockGame(gameId);
-        if (await this.hasEvents(gameId)) lockedGames.add(gameId);
+        const locked = await store.lockGame(gameId);
+        if (!locked) continue;
+        const current = await store.getGame(gameId);
+        if (current && current.lastSeq >= 0) lockedGames.add(gameId);
       }
       return runLeagueImport({
         store,

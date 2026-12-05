@@ -1,4 +1,5 @@
 import type { StoredEvent } from "@olb/contract/domain";
+import type { StoreTransactionContext } from "./transaction.js";
 
 export interface GameRecord {
   id: string;
@@ -54,6 +55,13 @@ export interface EventRedactionRecord {
 }
 
 export type CreateEventRedactionInput = EventRedactionRecord;
+
+/** One event whose private text matched a search, with its redacted fields. */
+export interface PrivateTextMatch {
+  gameId: string;
+  event: StoredEvent;
+  redactedFields: readonly string[];
+}
 
 /**
  * The sequence number, contract tag and recording timestamp are always
@@ -120,6 +128,25 @@ export interface EventStore {
   listRedactions(gameId: string): Promise<EventRedactionRecord[]>;
   /** Inserts a batch atomically; a duplicate field rejects the whole batch. */
   createRedactions(inputs: readonly CreateEventRedactionInput[]): Promise<EventRedactionRecord[]>;
+
+  /**
+   * Events of the caller's organizations whose private fields contain the
+   * needle. Postgres filters in SQL; the memory store scans its maps. The
+   * caller still applies the field whitelist and redaction rules.
+   */
+  searchPrivateEvents(
+    organizationIds: readonly string[],
+    needle: string,
+    limit: number,
+  ): Promise<PrivateTextMatch[]>;
+
+  /**
+   * Runs `fn` with a store whose writes commit together. The context exposes
+   * an audit store bound to the same client when the backend supports it.
+   */
+  transaction<T>(
+    fn: (store: EventStore, context: StoreTransactionContext) => Promise<T>,
+  ): Promise<T>;
 
   ping(): Promise<void>;
 }

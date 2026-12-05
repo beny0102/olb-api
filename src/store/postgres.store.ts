@@ -1,7 +1,9 @@
+import { PRIVATE_FIELDS } from "@olb/contract";
 import type { StoredEvent } from "@olb/contract/domain";
-import pg from "pg";
+import { PostgresAuditStore } from "../audit/audit.store.js";
 import { uuidv7 } from "../domain/uuid7.js";
 import { GameNotFoundError } from "./errors.js";
+import { isConnectionSource, type Queryable } from "./queryable.js";
 import type {
   CreateEventRedactionInput,
   CreateGameInput,
@@ -9,10 +11,12 @@ import type {
   EventRedactionRecord,
   EventStore,
   GameRecord,
+  PrivateTextMatch,
   ProposalPayload,
   ProposalRecord,
   ProposalStatus,
 } from "./store.js";
+import type { StoreTransactionContext } from "./transaction.js";
 
 interface GameRow {
   id: string;
@@ -89,10 +93,13 @@ function toRedaction(row: RedactionRow): EventRedactionRecord {
 export class PostgresEventStore implements EventStore {
   readonly kind = "postgres" as const;
 
-  constructor(private readonly pool: pg.Pool) {}
+  constructor(
+    private readonly db: Queryable,
+    private readonly transactional = false,
+  ) {}
 
   async createGame(input: CreateGameInput): Promise<GameRecord> {
-    const { rows } = await this.pool.query<GameRow>(
+    const { rows } = await this.db.query<GameRow>(
       `INSERT INTO games (id, home_team, away_team, scheduled_start, venue, created_at, organization_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING id, home_team, away_team, scheduled_start, venue, created_at, seq, organization_id`,
@@ -110,7 +117,7 @@ export class PostgresEventStore implements EventStore {
   }
 
   async getGame(id: string): Promise<GameRecord | null> {
-    const { rows } = await this.pool.query<GameRow>(
+    const { rows } = await this.db.query<GameRow>(
       `SELECT id, home_team, away_team, scheduled_start, venue, created_at, seq, organization_id
          FROM games WHERE id = $1`,
       [id],
@@ -120,7 +127,7 @@ export class PostgresEventStore implements EventStore {
   }
 
   async claimGame(id: string, organizationId: string): Promise<GameRecord | null> {
-    const { rows } = await this.pool.query<GameRow>(
+    const { rows } = await this.db.query<GameRow>(
       `UPDATE games SET organization_id = $2
         WHERE id = $1 AND organization_id IS NULL
       RETURNING id, home_team, away_team, scheduled_start, venue, created_at, seq, organization_id`,
@@ -132,7 +139,7 @@ export class PostgresEventStore implements EventStore {
   async listGames(options: { limit?: number; offset?: number } = {}): Promise<GameRecord[]> {
     const limit = options.limit ?? null;
     const offset = options.offset ?? 0;
-    const { rows } = await this.pool.query<GameRow>(
+    const { rows } = await this.db.query<GameRow>(
       `SELECT id, home_team, away_team, scheduled_start, venue, created_at, seq, organization_id
          FROM games ORDER BY created_at DESC, id DESC
          LIMIT $1 OFFSET $2`,
@@ -142,7 +149,7 @@ export class PostgresEventStore implements EventStore {
   }
 
   async listAllGames(): Promise<GameRecord[]> {
-    const { rows } = await this.pool.query<GameRow>(
+    const { rows } = await this.db.query<GameRow>(
       `SELECT id, home_team, away_team, scheduled_start, venue, created_at, seq, organization_id
          FROM games ORDER BY created_at DESC, id DESC`,
     );
@@ -153,7 +160,7 @@ export class PostgresEventStore implements EventStore {
     organizationIds: readonly string[],
   ): Promise<GameRecord[]> {
     if (organizationIds.length === 0) return [];
-    const { rows } = await this.pool.query<GameRow>(
+    const { rows } = await this.db.query<GameRow>(
       `SELECT DISTINCT
               g.id, g.home_team, g.away_team, g.scheduled_start, g.venue,
               g.created_at, g.seq, g.organization_id
@@ -177,14 +184,14 @@ export class PostgresEventStore implements EventStore {
   }
 
   async countGames(): Promise<number> {
-    const { rows } = await this.pool.query<{ count: number }>(
+    const { rows } = await this.db.query<{ count: number }>(
       `SELECT count(*)::int AS count FROM games`,
     );
     return rows[0]?.count ?? 0;
   }
 
   async deleteGame(id: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query(`DELETE FROM games WHERE id = $1`, [id]);
+    const { rowCount } = await this.db.query(`DELETE FROM games WHERE id = $1`, [id]);
     return (rowCount ?? 0) > 0;
   }
 
@@ -192,10 +199,8 @@ export class PostgresEventStore implements EventStore {
     gameId: string,
     build: (seq: number, events: readonly StoredEvent[]) => StoredEvent,
   ): Promise<StoredEvent> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      const { rows } = await client.query<{ seq: number }>(
+    return this.inTransaction(async (db) => {
+      const { rows } = await db.query<{ seq: number }>(
         `SELECT seq FROM games WHERE id = $1 FOR UPDATE`,
         [gameId],
       );
@@ -205,7 +210,7 @@ export class PostgresEventStore implements EventStore {
       const seq = row.seq + 1;
       // Read the applied suffix inside the row lock: validation must see the
       // same log this append will extend, even when another replica writes.
-      const { rows: eventRows } = await client.query<{ body: StoredEvent }>(
+      const { rows: eventRows } = await db.query<{ body: StoredEvent }>(
         `SELECT body FROM events WHERE game_id = $1 ORDER BY seq ASC`,
         [gameId],
       );
@@ -214,20 +219,14 @@ export class PostgresEventStore implements EventStore {
         eventRows.map((eventRow) => eventRow.body),
       );
 
-      await client.query(`INSERT INTO events (game_id, seq, body) VALUES ($1, $2, $3)`, [
+      await db.query(`INSERT INTO events (game_id, seq, body) VALUES ($1, $2, $3)`, [
         gameId,
         seq,
         event,
       ]);
-      await client.query(`UPDATE games SET seq = $2 WHERE id = $1`, [gameId, seq]);
-      await client.query("COMMIT");
+      await db.query(`UPDATE games SET seq = $2 WHERE id = $1`, [gameId, seq]);
       return event;
-    } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   async listEvents(
@@ -235,7 +234,7 @@ export class PostgresEventStore implements EventStore {
     fromSeq: number,
     limit?: number,
   ): Promise<StoredEvent[]> {
-    const { rows } = await this.pool.query<{ body: StoredEvent }>(
+    const { rows } = await this.db.query<{ body: StoredEvent }>(
       `SELECT body FROM events WHERE game_id = $1 AND seq >= $2 ORDER BY seq ASC
          LIMIT $3`,
       [gameId, fromSeq, limit ?? null],
@@ -244,7 +243,7 @@ export class PostgresEventStore implements EventStore {
   }
 
   async countEvents(gameId: string, fromSeq = 0): Promise<number> {
-    const { rows } = await this.pool.query<{ count: number }>(
+    const { rows } = await this.db.query<{ count: number }>(
       `SELECT count(*)::int AS count FROM events WHERE game_id = $1 AND seq >= $2`,
       [gameId, fromSeq],
     );
@@ -259,7 +258,7 @@ export class PostgresEventStore implements EventStore {
     );
     if (gameIds.length === 0) return byGame;
 
-    const { rows } = await this.pool.query<{ game_id: string; body: StoredEvent }>(
+    const { rows } = await this.db.query<{ game_id: string; body: StoredEvent }>(
       `SELECT game_id, body FROM events
         WHERE game_id = ANY($1::uuid[])
         ORDER BY game_id ASC, seq ASC`,
@@ -272,7 +271,7 @@ export class PostgresEventStore implements EventStore {
   }
 
   async findEventById(id: string): Promise<StoredEvent | null> {
-    const { rows } = await this.pool.query<{ body: StoredEvent }>(
+    const { rows } = await this.db.query<{ body: StoredEvent }>(
       `SELECT body FROM events WHERE body->>'id' = $1 LIMIT 1`,
       [id],
     );
@@ -288,7 +287,7 @@ export class PostgresEventStore implements EventStore {
       status: "open",
       payload: input.payload,
     };
-    const { rows } = await this.pool.query<ProposalRow>(
+    const { rows } = await this.db.query<ProposalRow>(
       `INSERT INTO proposals (id, game_id, created_at, author, status, payload)
        VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING id, game_id, created_at, author, status, payload`,
@@ -314,12 +313,12 @@ export class PostgresEventStore implements EventStore {
     }
     query += ` ORDER BY created_at ASC, id ASC`;
 
-    const { rows } = await this.pool.query<ProposalRow>(query, params);
+    const { rows } = await this.db.query<ProposalRow>(query, params);
     return rows.map(toProposal);
   }
 
   async getProposal(id: string): Promise<ProposalRecord | null> {
-    const { rows } = await this.pool.query<ProposalRow>(
+    const { rows } = await this.db.query<ProposalRow>(
       `SELECT id, game_id, created_at, author, status, payload
          FROM proposals WHERE id = $1 LIMIT 1`,
       [id],
@@ -328,7 +327,7 @@ export class PostgresEventStore implements EventStore {
   }
 
   async resolveProposal(id: string, status: ProposalStatus): Promise<ProposalRecord | null> {
-    const { rows } = await this.pool.query<ProposalRow>(
+    const { rows } = await this.db.query<ProposalRow>(
       `UPDATE proposals SET status = $2 WHERE id = $1 AND status = 'open'
        RETURNING id, game_id, created_at, author, status, payload`,
       [id, status],
@@ -337,7 +336,7 @@ export class PostgresEventStore implements EventStore {
   }
 
   async listRedactions(gameId: string): Promise<EventRedactionRecord[]> {
-    const { rows } = await this.pool.query<RedactionRow>(
+    const { rows } = await this.db.query<RedactionRow>(
       `SELECT event_id, game_id, field_path, reason, actor_user_id, created_at
          FROM event_redactions WHERE game_id = $1
         ORDER BY event_id ASC, field_path ASC`,
@@ -350,12 +349,10 @@ export class PostgresEventStore implements EventStore {
     inputs: readonly CreateEventRedactionInput[],
   ): Promise<EventRedactionRecord[]> {
     if (inputs.length === 0) return [];
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
+    return this.inTransaction(async (db) => {
       const created: EventRedactionRecord[] = [];
       for (const input of inputs) {
-        const { rows } = await client.query<RedactionRow>(
+        const { rows } = await db.query<RedactionRow>(
           `INSERT INTO event_redactions
              (event_id, game_id, field_path, reason, actor_user_id, created_at)
            VALUES ($1, $2, $3, $4, $5, $6)
@@ -371,10 +368,118 @@ export class PostgresEventStore implements EventStore {
         );
         created.push(toRedaction(rows[0]!));
       }
-      await client.query("COMMIT");
       return created;
+    });
+  }
+
+  async searchPrivateEvents(
+    organizationIds: readonly string[],
+    needle: string,
+    limit: number,
+  ): Promise<PrivateTextMatch[]> {
+    if (organizationIds.length === 0 || limit <= 0) return [];
+
+    const params: unknown[] = [organizationIds, `%${escapeLike(needle)}%`];
+    const conditions: string[] = [];
+    for (const [type, paths] of Object.entries(PRIVATE_FIELDS)) {
+      for (const path of paths) {
+        const fieldPath = path.startsWith("payload.")
+          ? `${type}.${path.slice("payload.".length)}`
+          : `${type}.${path}`;
+        const typeParam = params.push(type);
+        const fieldParam = params.push(fieldPath);
+        const value = jsonPathCondition(path);
+        conditions.push(
+          `(e.body->>'type' = $${typeParam} AND ${value}
+            AND NOT EXISTS (
+              SELECT 1 FROM event_redactions r
+               WHERE r.game_id = e.game_id
+                 AND r.event_id::text = e.body->>'id'
+                 AND r.field_path = $${fieldParam}
+            ))`,
+        );
+      }
+    }
+    const limitParam = params.push(limit);
+
+    const { rows } = await this.db.query<{
+      game_id: string;
+      body: StoredEvent;
+      redacted: string[];
+    }>(
+      `SELECT e.game_id, e.body,
+              COALESCE((
+                SELECT jsonb_agg(r.field_path)
+                  FROM event_redactions r
+                 WHERE r.game_id = e.game_id
+                   AND r.event_id::text = e.body->>'id'
+              ), '[]'::jsonb) AS redacted
+         FROM events e
+        WHERE e.game_id IN (
+                SELECT g.id
+                  FROM games g
+                  LEFT JOIN seasons s ON s.id = g.season_id
+                  LEFT JOIN competitions c ON c.id = g.competition_id
+                  LEFT JOIN seasons cs ON cs.id = c.season_id
+                  LEFT JOIN team_seasons hts ON hts.id = g.home_team_season_id
+                  LEFT JOIN seasons hs ON hs.id = hts.season_id
+                  LEFT JOIN team_seasons ats ON ats.id = g.away_team_season_id
+                  LEFT JOIN seasons asn ON asn.id = ats.season_id
+                 WHERE g.organization_id = ANY($1::uuid[])
+                    OR s.organization_id = ANY($1::uuid[])
+                    OR cs.organization_id = ANY($1::uuid[])
+                    OR hs.organization_id = ANY($1::uuid[])
+                    OR asn.organization_id = ANY($1::uuid[])
+              )
+          AND (${conditions.join(" OR ")})
+        ORDER BY e.game_id ASC, e.seq ASC
+        LIMIT $${limitParam}`,
+      params,
+    );
+    return rows.map((row) => ({
+      gameId: row.game_id,
+      event: row.body,
+      redactedFields: row.redacted ?? [],
+    }));
+  }
+
+  async transaction<T>(
+    fn: (store: EventStore, context: StoreTransactionContext) => Promise<T>,
+  ): Promise<T> {
+    if (this.transactional) {
+      return fn(this, { audit: new PostgresAuditStore(this.db) });
+    }
+    if (!isConnectionSource(this.db)) {
+      throw new Error("PostgresEventStore.transaction requires a connection pool");
+    }
+    const client = await this.db.connect();
+    try {
+      await client.query("BEGIN");
+      const store = new PostgresEventStore(client, true);
+      const result = await fn(store, { audit: new PostgresAuditStore(client) });
+      await client.query("COMMIT");
+      return result;
     } catch (error) {
-      await client.query("ROLLBACK");
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  private async inTransaction<T>(fn: (db: Queryable) => Promise<T>): Promise<T> {
+    if (this.transactional) return fn(this.db);
+    if (!isConnectionSource(this.db)) {
+      throw new Error("PostgresEventStore operation requires a connection pool");
+    }
+    const client = await this.db.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await fn(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
       throw error;
     } finally {
       client.release();
@@ -382,6 +487,36 @@ export class PostgresEventStore implements EventStore {
   }
 
   async ping(): Promise<void> {
-    await this.pool.query("SELECT 1");
+    await this.db.query("SELECT 1");
   }
+}
+
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, "\\$&");
+}
+
+/**
+ * Builds an SQL predicate for one private contract path. SQL is generated only
+ * from the contract's `PRIVATE_FIELDS`; the user's text is always a parameter.
+ */
+function jsonPathCondition(path: string): string {
+  const tokens = path.split(".").flatMap((segment) =>
+    segment.endsWith("[]") ? [segment.slice(0, -2), "*"] : [segment],
+  );
+  const star = tokens.indexOf("*");
+  if (star < 0) {
+    return `(e.body #>> ${literalPath(tokens)}) ILIKE $2 ESCAPE '\\'`;
+  }
+  const arrayPath = tokens.slice(0, star);
+  const itemPath = tokens.slice(star + 1);
+  const value = itemPath.length === 0 ? "item #>> '{}'" : `item #>> ${literalPath(itemPath)}`;
+  return `EXISTS (
+    SELECT 1
+      FROM jsonb_array_elements(COALESCE(e.body #> ${literalPath(arrayPath)}, '[]'::jsonb)) AS item
+     WHERE (${value}) ILIKE $2 ESCAPE '\\'
+  )`;
+}
+
+function literalPath(tokens: readonly string[]): string {
+  return `'{${tokens.map((token) => token.replace(/'/g, "''")).join(",")}}'`;
 }

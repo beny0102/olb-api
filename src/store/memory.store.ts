@@ -9,9 +9,11 @@ import type {
   EventRedactionRecord,
   EventStore,
   GameRecord,
+  PrivateTextMatch,
   ProposalRecord,
   ProposalStatus,
 } from "./store.js";
+import type { StoreTransactionContext } from "./transaction.js";
 
 /**
  * Development and test store. Single process only: the in-process tail chain
@@ -207,6 +209,36 @@ export class MemoryEventStore implements EventStore {
       this.redactions.set(`${record.eventId}\u0000${record.fieldPath}`, record);
     }
     return created.map((record) => ({ ...record }));
+  }
+
+  async searchPrivateEvents(
+    organizationIds: readonly string[],
+    needle: string,
+    limit: number,
+  ): Promise<PrivateTextMatch[]> {
+    const matches: PrivateTextMatch[] = [];
+    const wanted = needle.toLowerCase();
+    for (const game of await this.listGamesByOrganizations(organizationIds)) {
+      const redactedFields = [...this.redactions.values()]
+        .filter((row) => row.gameId === game.id)
+        .map((row) => row.fieldPath);
+      for (const event of this.events.get(game.id) ?? []) {
+        if (!JSON.stringify(event).toLowerCase().includes(wanted)) continue;
+        matches.push({
+          gameId: game.id,
+          event,
+          redactedFields,
+        });
+        if (matches.length >= limit) return matches;
+      }
+    }
+    return matches;
+  }
+
+  async transaction<T>(
+    fn: (store: EventStore, context: StoreTransactionContext) => Promise<T>,
+  ): Promise<T> {
+    return fn(this, { audit: null });
   }
 
   async ping(): Promise<void> {

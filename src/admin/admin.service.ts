@@ -584,33 +584,37 @@ export class AdminService {
     const player = await this.requirePlayer(id);
     this.scopes.assertOrgAdmin(auth, player.organizationId);
 
-    const active = await this.league.getActiveNameConsent(player.id);
-    if (active) {
-      throw new ConflictException("player already has an active public-name consent");
-    }
-
     const input = assertObject(body);
     assertKnownFields(input, ["guardianName", "relationship"]);
     try {
-      const consent = await this.league.createNameConsent({
-        id: uuidv7(),
-        playerId: player.id,
-        scope: "public_name",
-        guardianName: requiredString(input, "guardianName"),
-        relationship: optionalString(input, "relationship", 80),
-        grantedAt: new Date().toISOString(),
-        revokedAt: null,
-        recordedBy: auth.user.id,
+      return await this.league.transaction(async (store, context) => {
+        const active = await store.getActiveNameConsent(player.id);
+        if (active) {
+          throw new ConflictException("player already has an active public-name consent");
+        }
+        const consent = await store.createNameConsent({
+          id: uuidv7(),
+          playerId: player.id,
+          scope: "public_name",
+          guardianName: requiredString(input, "guardianName"),
+          relationship: optionalString(input, "relationship", 80),
+          grantedAt: new Date().toISOString(),
+          revokedAt: null,
+          recordedBy: auth.user.id,
+        });
+        await this.audit.record(
+          {
+            actorUserId: auth.user.id,
+            organizationId: player.organizationId,
+            action: "consent.grant",
+            targetType: "player",
+            targetId: player.id,
+            metadata: { playerId: player.id, scope: "public_name" },
+          },
+          context.audit ?? undefined,
+        );
+        return consent;
       });
-      await this.audit.record({
-        actorUserId: auth.user.id,
-        organizationId: player.organizationId,
-        action: "consent.grant",
-        targetType: "player",
-        targetId: player.id,
-        metadata: { playerId: player.id, scope: "public_name" },
-      });
-      return consent;
     } catch (error) {
       if ((error as { code?: string }).code === "23505") {
         throw new ConflictException("player already has an active public-name consent");
@@ -623,41 +627,50 @@ export class AdminService {
     const player = await this.requirePlayer(id);
     this.scopes.assertOrgAdmin(auth, player.organizationId);
 
-    const revoked = await this.league.revokeNameConsents(
-      player.id,
-      new Date().toISOString(),
-    );
-    await this.audit.record({
-      actorUserId: auth.user.id,
-      organizationId: player.organizationId,
-      action: "consent.revoke",
-      targetType: "player",
-      targetId: player.id,
-      metadata: { playerId: player.id, revoked },
+    return await this.league.transaction(async (store, context) => {
+      const revoked = await store.revokeNameConsents(
+        player.id,
+        new Date().toISOString(),
+      );
+      await this.audit.record(
+        {
+          actorUserId: auth.user.id,
+          organizationId: player.organizationId,
+          action: "consent.revoke",
+          targetType: "player",
+          targetId: player.id,
+          metadata: { playerId: player.id, revoked },
+        },
+        context.audit ?? undefined,
+      );
+      return { playerId: player.id, namePublic: false, revoked };
     });
-    return { playerId: player.id, namePublic: false, revoked };
   }
 
   async eraseGuardianData(auth: AuthContext, id: string) {
     const player = await this.requirePlayer(id);
     this.scopes.assertOrgAdmin(auth, player.organizationId);
 
-    if (await this.league.getActiveNameConsent(player.id)) {
-      throw new ConflictException(
-        "guardian data cannot be erased while consent is active; revoke it first",
+    return await this.league.transaction(async (store, context) => {
+      if (await store.getActiveNameConsent(player.id)) {
+        throw new ConflictException(
+          "guardian data cannot be erased while consent is active; revoke it first",
+        );
+      }
+      const cleared = await store.clearGuardianData(player.id);
+      await this.audit.record(
+        {
+          actorUserId: auth.user.id,
+          organizationId: player.organizationId,
+          action: "guardian.erase",
+          targetType: "player",
+          targetId: player.id,
+          metadata: { playerId: player.id, cleared },
+        },
+        context.audit ?? undefined,
       );
-    }
-
-    const cleared = await this.league.clearGuardianData(player.id);
-    await this.audit.record({
-      actorUserId: auth.user.id,
-      organizationId: player.organizationId,
-      action: "guardian.erase",
-      targetType: "player",
-      targetId: player.id,
-      metadata: { playerId: player.id, cleared },
+      return { playerId: player.id, namePublic: player.namePublic, cleared };
     });
-    return { playerId: player.id, namePublic: player.namePublic, cleared };
   }
 
   async deletePlayer(
@@ -668,26 +681,31 @@ export class AdminService {
     const player = await this.requirePlayer(id);
     this.scopes.assertOrgAdmin(auth, player.organizationId);
 
-    const rosterEntries = await this.league.listRosterByPlayer(player.id);
-    if (rosterEntries.length > 0 && !force) {
-      throw new ConflictException("player still has roster entries; use force=true");
-    }
+    return await this.league.transaction(async (store, context) => {
+      const rosterEntries = await store.listRosterByPlayer(player.id);
+      if (rosterEntries.length > 0 && !force) {
+        throw new ConflictException("player still has roster entries; use force=true");
+      }
 
-    const rosterEntriesDeleted = force
-      ? await this.league.deleteRosterEntriesByPlayer(player.id)
-      : 0;
-    if (!(await this.league.deletePlayer(player.id))) {
-      throw new NotFoundException(`player ${id} not found`);
-    }
-    await this.audit.record({
-      actorUserId: auth.user.id,
-      organizationId: player.organizationId,
-      action: force ? "player.force_delete" : "player.delete",
-      targetType: "player",
-      targetId: player.id,
-      metadata: { force, rosterEntriesDeleted },
+      const rosterEntriesDeleted = force
+        ? await store.deleteRosterEntriesByPlayer(player.id)
+        : 0;
+      if (!(await store.deletePlayer(player.id))) {
+        throw new NotFoundException(`player ${id} not found`);
+      }
+      await this.audit.record(
+        {
+          actorUserId: auth.user.id,
+          organizationId: player.organizationId,
+          action: force ? "player.force_delete" : "player.delete",
+          targetType: "player",
+          targetId: player.id,
+          metadata: { force, rosterEntriesDeleted },
+        },
+        context.audit ?? undefined,
+      );
+      return { deleted: true, rosterEntriesDeleted };
     });
-    return { deleted: true, rosterEntriesDeleted };
   }
 
   async createRosterEntry(auth: AuthContext, body: unknown): Promise<RosterEntryRecord> {
@@ -934,114 +952,121 @@ export class AdminService {
       "dataSource",
       DATA_SOURCES,
     );
-    const seasonId = valueOr(patchNullableUuid(input, "seasonId"), game.seasonId);
-    const competitionId = valueOr(
-      patchNullableUuid(input, "competitionId"),
-      game.competitionId,
-    );
-    const homeTeamSeasonId = valueOr(
-      patchNullableUuid(input, "homeTeamSeasonId"),
-      game.homeTeamSeasonId,
-    );
-    const awayTeamSeasonId = valueOr(
-      patchNullableUuid(input, "awayTeamSeasonId"),
-      game.awayTeamSeasonId,
-    );
-
-    const identityChanged =
-      seasonId !== game.seasonId ||
-      competitionId !== game.competitionId ||
-      homeTeamSeasonId !== game.homeTeamSeasonId ||
-      awayTeamSeasonId !== game.awayTeamSeasonId;
-
-    let homeTeam = game.homeTeam;
-    let awayTeam = game.awayTeam;
-
-    if (identityChanged) {
-      if (await this.hasGameEvents(game.id)) {
-        throw new ConflictException("game has events; teams, season and competition are frozen");
-      }
-      if (
-        seasonId === null ||
-        competitionId === null ||
-        homeTeamSeasonId === null ||
-        awayTeamSeasonId === null
-      ) {
-        throw new BadRequestException(
-          "seasonId, competitionId, homeTeamSeasonId and awayTeamSeasonId are required",
-        );
-      }
-
-      const targetSeason = await this.requireSeason(seasonId);
-      const competition = await this.requireCompetition(competitionId);
-      const home = await this.requireTeamSeason(homeTeamSeasonId);
-      const away = await this.requireTeamSeason(awayTeamSeasonId);
-
-      if (targetSeason.organizationId !== season.organizationId) {
-        throw new BadRequestException("seasonId must belong to the game's organization");
-      }
-      if (competition.seasonId !== targetSeason.id) {
-        throw new BadRequestException("competitionId must belong to the same season");
-      }
-      for (const [key, teamSeason] of [
-        ["homeTeamSeasonId", home],
-        ["awayTeamSeasonId", away],
-      ] as const) {
-        if (teamSeason.seasonId !== targetSeason.id) {
-          throw new BadRequestException(`${key} must belong to the same season`);
-        }
-        if (teamSeason.competitionId !== competition.id) {
-          throw new BadRequestException(`${key} must belong to the same competition`);
-        }
-      }
-      if (home.id === away.id) {
-        throw new BadRequestException(
-          "homeTeamSeasonId and awayTeamSeasonId must differ",
-        );
-      }
-
-      homeTeam = home.teamName;
-      awayTeam = away.teamName;
-    }
 
     const updated = await this.league.transaction(async (league) => {
       // The row lock serialises this identity check with an event append: once
-      // an append commits, the check below sees it and refuses the edit.
-      if (!(await league.lockGame(game.id))) {
+      // an append commits, the check below sees it and refuses the edit. Every
+      // column is rebuilt from `current`, so a concurrent PATCH that committed
+      // before this lock cannot be silently overwritten with a stale row.
+      if (!(await league.lockGame(id))) {
         throw new NotFoundException(`game ${id} not found`);
       }
-      const current = await league.getGame(game.id);
+      const current = await league.getGame(id);
       if (!current) throw new NotFoundException(`game ${id} not found`);
 
+      const seasonId = valueOr(patchNullableUuid(input, "seasonId"), current.seasonId);
+      const competitionId = valueOr(
+        patchNullableUuid(input, "competitionId"),
+        current.competitionId,
+      );
+      const homeTeamSeasonId = valueOr(
+        patchNullableUuid(input, "homeTeamSeasonId"),
+        current.homeTeamSeasonId,
+      );
+      const awayTeamSeasonId = valueOr(
+        patchNullableUuid(input, "awayTeamSeasonId"),
+        current.awayTeamSeasonId,
+      );
+      const identityChanged =
+        seasonId !== current.seasonId ||
+        competitionId !== current.competitionId ||
+        homeTeamSeasonId !== current.homeTeamSeasonId ||
+        awayTeamSeasonId !== current.awayTeamSeasonId;
+
+      let homeTeam = current.homeTeam;
+      let awayTeam = current.awayTeam;
+
       if (identityChanged) {
-        if (await this.hasGameEvents(game.id)) {
+        if (await this.gameHasEvents(id, current.lastSeq)) {
           throw new ConflictException(
             "game has events; teams, season and competition are frozen",
           );
         }
-        if (await league.getGameSummary(game.id)) {
+        const summary = await league.getGameSummary(id);
+        if (summary && (summary.homeScore !== null || summary.awayScore !== null)) {
           throw new ConflictException(
             "game has a summary; teams, season and competition are frozen",
           );
         }
+        if (
+          seasonId === null ||
+          competitionId === null ||
+          homeTeamSeasonId === null ||
+          awayTeamSeasonId === null
+        ) {
+          throw new BadRequestException(
+            "seasonId, competitionId, homeTeamSeasonId and awayTeamSeasonId are required",
+          );
+        }
+
+        const targetSeason = await league.getSeason(seasonId);
+        if (!targetSeason) throw new NotFoundException(`season ${seasonId} not found`);
+        const competition = await league.getCompetition(competitionId);
+        if (!competition) {
+          throw new NotFoundException(`competition ${competitionId} not found`);
+        }
+        const home = await league.getTeamSeason(homeTeamSeasonId);
+        if (!home) {
+          throw new NotFoundException(`team season ${homeTeamSeasonId} not found`);
+        }
+        const away = await league.getTeamSeason(awayTeamSeasonId);
+        if (!away) {
+          throw new NotFoundException(`team season ${awayTeamSeasonId} not found`);
+        }
+
+        if (targetSeason.organizationId !== season.organizationId) {
+          throw new BadRequestException("seasonId must belong to the game's organization");
+        }
+        if (competition.seasonId !== targetSeason.id) {
+          throw new BadRequestException("competitionId must belong to the same season");
+        }
+        for (const [key, teamSeason] of [
+          ["homeTeamSeasonId", home],
+          ["awayTeamSeasonId", away],
+        ] as const) {
+          if (teamSeason.seasonId !== targetSeason.id) {
+            throw new BadRequestException(`${key} must belong to the same season`);
+          }
+          if (teamSeason.competitionId !== competition.id) {
+            throw new BadRequestException(`${key} must belong to the same competition`);
+          }
+        }
+        if (home.id === away.id) {
+          throw new BadRequestException(
+            "homeTeamSeasonId and awayTeamSeasonId must differ",
+          );
+        }
+
+        homeTeam = home.teamName;
+        awayTeam = away.teamName;
       }
 
       return league.updateGame({
-        id: game.id,
+        id,
         seasonId,
         competitionId,
         homeTeamSeasonId,
         awayTeamSeasonId,
         homeTeam,
         awayTeam,
-        scheduledStart: valueOr(scheduledStart, game.scheduledStart),
-        venue: valueOr(venue, game.venue),
-        coverage: valueOr(coverage, game.coverage),
-        dataSource: valueOr(dataSource, game.dataSource),
+        scheduledStart: valueOr(scheduledStart, current.scheduledStart),
+        venue: valueOr(venue, current.venue),
+        coverage: valueOr(coverage, current.coverage),
+        dataSource: valueOr(dataSource, current.dataSource),
         rulesProfile: hasField(input, "rulesProfile")
           ? input.rulesProfile
-          : game.rulesProfile,
-        createdAt: game.createdAt,
+          : current.rulesProfile,
+        createdAt: current.createdAt,
         lastSeq: current.lastSeq,
       });
     });
@@ -1065,13 +1090,15 @@ export class AdminService {
       if (!(await league.lockGame(game.id))) {
         throw new NotFoundException(`game ${id} not found`);
       }
+      const current = await league.getGame(game.id);
+      if (!current) throw new NotFoundException(`game ${id} not found`);
 
-      if (await this.hasGameEvents(game.id)) {
+      if (await this.gameHasEvents(id, current.lastSeq)) {
         throw new ConflictException("game has events and cannot be deleted");
       }
 
       const summary = await league.getGameSummary(game.id);
-      if (summary && summary.homeScore !== null && summary.awayScore !== null) {
+      if (summary && (summary.homeScore !== null || summary.awayScore !== null)) {
         throw new ConflictException("only a scheduled game can be deleted");
       }
 
@@ -1086,10 +1113,16 @@ export class AdminService {
     });
   }
 
-  private async hasGameEvents(gameId: string): Promise<boolean> {
-    const game = await this.events.getGame(gameId);
-    if (game && game.lastSeq >= 0) return true;
-    return (await this.events.listEvents(gameId, 0)).length > 0;
+  /**
+   * In Postgres the league row carries the log high-water mark and is the
+   * only safe source while its transaction holds the game lock. The memory
+   * store keeps games and events in separate maps, so consult the event store
+   * there; no database connection is held, so this cannot self-deadlock.
+   */
+  private async gameHasEvents(id: string, lastSeq: number): Promise<boolean> {
+    if (lastSeq >= 0) return true;
+    if (this.pool) return false;
+    return (await this.events.listEvents(id, 0)).length > 0;
   }
 
   private async assertNoParentCycle(parentId: string, competitionId: string): Promise<void> {

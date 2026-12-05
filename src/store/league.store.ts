@@ -1,3 +1,5 @@
+import type { StoreTransactionContext } from "./transaction.js";
+
 export type SeasonStatus = "active" | "archived";
 export type CompetitionKind = "league" | "division";
 export type RosterStatus = "active" | "inactive";
@@ -298,7 +300,15 @@ export interface LeagueStore {
    * Runs `fn` against a store whose writes commit together or not at all.
    * Callbacks must use the provided store, not the outer instance.
    */
-  transaction<T>(fn: (store: LeagueStore) => Promise<T>): Promise<T>;
+  transaction<T>(
+    fn: (store: LeagueStore, context: StoreTransactionContext) => Promise<T>,
+  ): Promise<T>;
+
+  /**
+   * Serialises imports for one organization until the current transaction
+   * ends. The memory store is single-process and does nothing.
+   */
+  lockImportScope(organizationId: string): Promise<void>;
 
   /**
    * Locks the shared game row for the rest of the current transaction.
