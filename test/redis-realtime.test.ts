@@ -26,6 +26,8 @@ describe.skipIf(!redisUrl)("redis realtime and login limits", () => {
     if (observer?.isOpen) {
       const keys = await observer.keys("olb:login:*");
       if (keys.length > 0) await observer.del(keys);
+      const setupKeys = await observer.keys("olb:setup:*");
+      if (setupKeys.length > 0) await observer.del(setupKeys);
       await observer.quit();
     }
   });
@@ -108,6 +110,39 @@ describe.skipIf(!redisUrl)("redis realtime and login limits", () => {
     } finally {
       await first.stop().catch(() => undefined);
       await second.stop().catch(() => undefined);
+    }
+  });
+
+  it("keeps setup attempts in a redis namespace separate from login", async () => {
+    const options = {
+      windowMs: 60_000,
+      maxPerIdentity: 1,
+      maxPerIp: 100,
+    };
+    const loginLimiter = new RedisLoginRateLimiter(redisUrl!, options);
+    const setupLimiter = new RedisLoginRateLimiter(redisUrl!, {
+      ...options,
+      redisPrefix: "olb:setup",
+    });
+    const ip = "198.51.100.77";
+    const email = "setup-namespace@example.test";
+
+    try {
+      await loginLimiter.start();
+      await setupLimiter.start();
+
+      await loginLimiter.recordFailure(ip, email);
+      await expect(setupLimiter.assertAllowed(ip, email)).resolves.toBeUndefined();
+
+      await setupLimiter.recordFailure(ip, email);
+      const keys = await observer.keys("olb:setup:*");
+      expect(keys.length).toBeGreaterThan(0);
+      expect(keys.every((key) => !key.includes(email) && !key.includes(ip))).toBe(true);
+    } finally {
+      const keys = await observer.keys("olb:setup:*");
+      if (keys.length > 0) await observer.del(keys);
+      await loginLimiter.stop().catch(() => undefined);
+      await setupLimiter.stop().catch(() => undefined);
     }
   });
 

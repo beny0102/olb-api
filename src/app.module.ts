@@ -40,7 +40,10 @@ import { MembershipScopeService } from "./memberships/membership-scope.service.j
 import { PrivacyController } from "./privacy/privacy.controller.js";
 import { PrivacyService } from "./privacy/privacy.service.js";
 import { SetupController } from "./setup/setup.controller.js";
-import { SetupService } from "./setup/setup.service.js";
+import {
+  SETUP_RATE_LIMITER,
+  SetupService,
+} from "./setup/setup.service.js";
 import {
   loadSetupTokenState,
   SETUP_TOKEN_STATE,
@@ -89,6 +92,24 @@ import { TransferService } from "./transfer/transfer.service.js";
         const limiter = createLoginRateLimiter(
           process.env.REDIS_URL,
           process.env.REQUIRE_REDIS === "1",
+        );
+        await limiter.start();
+        return limiter;
+      },
+    },
+    {
+      provide: SETUP_RATE_LIMITER,
+      useFactory: async () => {
+        const limiter = createLoginRateLimiter(
+          process.env.REDIS_URL,
+          process.env.REQUIRE_REDIS === "1",
+          {
+            windowMs: 60_000,
+            maxPerIdentity: 5,
+            maxPerIp: 5,
+            maxPerAccount: 5,
+            redisPrefix: "olb:setup",
+          },
         );
         await limiter.start();
         return limiter;

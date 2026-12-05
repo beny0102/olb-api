@@ -7,6 +7,7 @@ import {
   Injectable,
   Logger,
   Optional,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from "@nestjs/common";
 import type pg from "pg";
@@ -25,9 +26,14 @@ import {
   MAX_PASSWORD_LENGTH,
 } from "../auth/credentials.js";
 import { hashPassword } from "../auth/passwords.js";
+import type { LoginRateLimiterContract } from "../auth/login-rate-limit.js";
 import { uuidv7 } from "../domain/uuid7.js";
 import { LEAGUE_STORE, type LeagueStore, type OrganizationRecord } from "../store/league.store.js";
 import { PG_POOL } from "../store/pg.js";
+import {
+  hasSharedTransaction,
+  runStoreTransaction,
+} from "../store/unit-of-work.js";
 import {
   assertKnownFields,
   assertObject,
@@ -38,8 +44,8 @@ import { removeSetupTokenFile, safeEqual, SETUP_TOKEN_STATE, type SetupTokenStat
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MAX_SLUG = 80;
 const SETUP_ADVISORY_LOCK = "8028900397792195701";
-const RATE_LIMIT_WINDOW_MS = 60_000;
-const RATE_LIMIT_MAX_ATTEMPTS = 5;
+
+export const SETUP_RATE_LIMITER = Symbol("SETUP_RATE_LIMITER");
 
 export interface SetupResult {
   organization: OrganizationRecord;
@@ -54,8 +60,6 @@ export interface SetupStatus {
 @Injectable()
 export class SetupService {
   private readonly logger = new Logger(SetupService.name);
-  /** Attempt timestamps keyed by client IP; in-memory on purpose. */
-  private readonly attempts = new Map<string, number[]>();
   /** Serializes setup requests so two concurrent calls cannot both win. */
   private queue: Promise<unknown> = Promise.resolve();
 
@@ -63,6 +67,8 @@ export class SetupService {
     @Inject(AUTH_STORE) private readonly auth: AuthStore,
     @Inject(LEAGUE_STORE) private readonly league: LeagueStore,
     @Inject(SETUP_TOKEN_STATE) private readonly tokenState: SetupTokenState,
+    @Inject(SETUP_RATE_LIMITER)
+    private readonly limiter: LoginRateLimiterContract,
     @Optional() @Inject(PG_POOL) private readonly pool: pg.Pool | null = null,
   ) {}
 
@@ -83,7 +89,7 @@ export class SetupService {
   }
 
   private async runSetup(body: unknown, clientIp: string): Promise<SetupResult> {
-    this.consumeAttempt(clientIp);
+    await this.consumeAttempt(clientIp);
     return this.withSetupLock(() => this.createFirstAdmin(body));
   }
 
@@ -168,23 +174,46 @@ export class SetupService {
       createdAt: now,
     };
 
-    // The auth and league stores share a pool but are separate objects and
-    // cannot span one transaction here, so a failed second write is
-    // compensated by deleting everything created in this call.
-    let createdUser: UserRecord | null = null;
+    // A SQL deployment writes the organization, the admin and the membership
+    // on one client, so a failure rolls all three back. The memory stores
+    // have no shared transaction and keep the explicit compensation path.
+    const transactional = hasSharedTransaction({
+      auth: this.auth,
+      league: this.league,
+      pool: this.pool,
+    });
+    let createdUserId: string | null = null;
     try {
-      await this.league.upsertOrganization(organization);
-      createdUser = await this.auth.createUser(userInput);
-      const membership = await this.auth.upsertMembership(membershipInput);
-      removeSetupTokenFile(this.tokenState, (message) => this.logger.warn(message));
+      const result = await runStoreTransaction(
+        { auth: this.auth, league: this.league, pool: this.pool },
+        async (stores) => {
+          // Re-checked under the same transaction that writes: the advisory
+          // lock keeps replicas apart, this keeps the data honest.
+          if ((await stores.auth.countUsers()) > 0) {
+            throw new ConflictException("setup already completed");
+          }
+          const rows = await stores.league.listOrganizations();
+          if (rows.some((row) => row.slug === organizationSlug)) {
+            throw new ConflictException(`organization slug ${organizationSlug} already exists`);
+          }
 
-      return {
-        organization,
-        user: toPublicUser(createdUser),
-        membership,
-      };
+          await stores.league.upsertOrganization(organization);
+          const createdUser = await stores.auth.createUser(userInput);
+          createdUserId = createdUser.id;
+          const membership = await stores.auth.upsertMembership(membershipInput);
+          return {
+            organization,
+            user: toPublicUser(createdUser),
+            membership,
+          };
+        },
+      );
+      removeSetupTokenFile(this.tokenState, (message) => this.logger.warn(message));
+      return result;
     } catch (error) {
-      await this.compensate(organization.id, createdUser?.id ?? null);
+      if (!transactional) {
+        await this.compensate(organization.id, createdUserId);
+      }
       if (error instanceof DuplicateAuthRecordError) {
         throw new ConflictException("email already exists");
       }
@@ -195,21 +224,25 @@ export class SetupService {
   /**
    * Sliding-window limiter: five attempts per minute per IP, counted before
    * the token is compared so a brute-force loop burns its budget either way.
+   * The Redis instance is a separate namespace from login but the same
+   * implementation, so replicas share the budget when Redis is configured.
    */
-  private consumeAttempt(clientIp: string): void {
-    const now = Date.now();
-    const recent = (this.attempts.get(clientIp) ?? []).filter(
-      (timestamp) => now - timestamp < RATE_LIMIT_WINDOW_MS,
-    );
-    if (recent.length >= RATE_LIMIT_MAX_ATTEMPTS) {
-      this.attempts.set(clientIp, recent);
-      throw new HttpException(
-        "too many setup attempts",
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
+  private async consumeAttempt(clientIp: string): Promise<void> {
+    try {
+      await this.limiter.assertAllowed(clientIp, "setup");
+      await this.limiter.recordFailure(clientIp, "setup");
+    } catch (error) {
+      if (error instanceof HttpException && error.getStatus() === HttpStatus.TOO_MANY_REQUESTS) {
+        throw new HttpException(
+          "too many setup attempts",
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+      if (error instanceof ServiceUnavailableException) {
+        throw new ServiceUnavailableException("setup temporarily unavailable");
+      }
+      throw error;
     }
-    recent.push(now);
-    this.attempts.set(clientIp, recent);
   }
 
   private async compensate(organizationId: string, userId: string | null): Promise<void> {
