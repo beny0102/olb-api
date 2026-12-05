@@ -331,6 +331,9 @@ demo passwords. `seed:full` additionally needs `SEED_ADMIN_PASSWORD` (and uses
 | `API_PORT` | `3001` | API listener and public URL port |
 | `WEB_PORT` | `3000` | Web listener and public URL port (portal and `/score`) |
 | `DATABASE_URL` | `postgres://postgres:olb@127.0.0.1:5432/olb` | API and seed connection string |
+| `PGSSL` | `0` | `true` enables TLS to Postgres; the server certificate is verified |
+| `PGSSL_REJECT_UNAUTHORIZED` | `1` | `false` disables certificate verification; throwaway environments only |
+| `PGSSL_CA` | — | Path to a PEM CA bundle used to verify a private Postgres certificate |
 | `SEED` | `0` | `1` runs both seed commands; requires the four passwords below |
 | `SEED_ADMIN_PASSWORD` | — | Password for the seeded organization admin (required when `SEED=1`) |
 | `SEED_NORTE_PASSWORD` | — | Password for the seeded competition admin |
@@ -422,6 +425,16 @@ competitions (leagues or divisions), teams, team seasons, players, roster entrie
 and games. With `DATABASE_URL` set, the API runs the migrations on startup;
 without it the in-memory store is seeded on demand.
 
+### Postgres TLS
+
+`PGSSL=true` enables TLS and verifies the server certificate against the system
+trust store. `PGSSL_CA=/path/to/ca.pem` adds a private CA. Setting
+`PGSSL_REJECT_UNAUTHORIZED=false` turns verification off; it exists only for a
+disposable local database that cannot present a valid certificate, and it makes
+the connection vulnerable to a machine-in-the-middle. The API refuses to start
+when `PGSSL_CA` points at a file it cannot read.
+
+
 ```bash
 export DATABASE_URL=postgres://postgres:olb@localhost:5432/olb
 npm run db:migrate     # apply pending migrations (also runs on API startup)
@@ -512,8 +525,14 @@ and the redaction applies to members too. Field paths keep the API's existing
 Authentication is a Bearer token issued by `POST /auth/login` and kept as a
 SHA-256 hash in the `sessions` table. A session lasts seven days; logout revokes
 it. Email is matched case-insensitively. Passwords are stored with `scrypt`
-(`scrypt$<saltHex>$<hashHex>`), never in clear text, and no auth response
-includes the password hash. Responses under `/admin`, `/auth` and `/setup`, and
+using the OWASP cost (`N=131072, r=8, p=1`, about 0.3 s per verification) in a
+self-describing form, `scrypt$N=...,r=...,p=...$<saltHex>$<hashHex>`, never in
+clear text. A row written in the old three-part form still verifies and is
+re-hashed on the next successful login, so the cost increase forces no resets.
+Hashing and verification run asynchronously; a login for an unknown email pays
+the same verification before the generic `401`, so response time does not
+reveal whether an account exists. No auth response includes the password hash.
+Responses under `/admin`, `/auth` and `/setup`, and
 any request carrying an `Authorization` header, send
 `Cache-Control: no-store`; every response appends `Vary: Authorization`, and
 `X-Powered-By` is disabled.
@@ -591,10 +610,12 @@ The token comes from `SETUP_TOKEN`, or from `deploy/.setup-token` (mode
 generates 32 random bytes, writes the file and logs only its path. The scaled
 compose has no default token and refuses to start until `SETUP_TOKEN` is set.
 The token is never returned or logged, comparison is constant time, `/setup`
-allows five attempts per minute per IP, and a wrong token answers `401`. If the
-admin cannot be created after the organization row, the organization is deleted
-again, so no orphan is left behind. After a successful setup the endpoint
-answers `409` even with the right token.
+allows five attempts per minute per IP, and a wrong token answers `401`. The
+attempt budget uses Redis with its own key namespace when `REDIS_URL` is set,
+and stays in-process otherwise. Setup writes the organization, admin and
+membership in one Postgres transaction when the auth and league stores share
+the pool, so a failed write leaves no orphan; the memory store compensates.
+After a successful setup the endpoint answers `409` even with the right token.
 
 The CLI uses the same public endpoint:
 
@@ -631,6 +652,7 @@ account or remove their own last `org_admin` membership (`409`).
 | POST | `/admin/users` | `{email,name,password,memberships?}` → `{user,memberships}` |
 | PATCH | `/admin/users/:id` | `{name?,email?,status?}` (`active`/`disabled`) |
 | POST | `/admin/users/:id/password` | `{password}`; revokes that user's sessions |
+| POST | `/admin/users/:id/unlock` | clears the account's login backoff → `{unlocked:true,userId}` |
 | GET | `/admin/memberships` | optional `?userId=` filter |
 | POST | `/admin/memberships` | `{userId,scopeType,scopeId,role}` |
 | DELETE | `/admin/memberships/:id` | revoke one membership |
@@ -652,9 +674,16 @@ throttled per address and email: five failures per fifteen-minute window, thirty
 per address. The email-only bucket adds exponential backoff across addresses:
 after five failures it blocks for 30 seconds, doubling on each further failure
 up to the 15-minute window. A blocked attempt answers `429` with
-`retryAfterSeconds`. The default `basic` limiter is in-process and assumes one
-API replica; the scaled deployment sets `REDIS_URL` and shares all buckets
-across replicas (ADR 0011).
+`retryAfterSeconds`, and the API logs a `login lockout` warning with the
+account, address and remaining seconds. An `org_admin` of an organization the
+user belongs to can clear only the account bucket with
+`POST /admin/users/:id/unlock`; address buckets stay in place. The backoff
+trades resistance to password spraying for availability: anyone who knows an
+email can deliberately lock that account for repeated short intervals, up to
+15 minutes. Admins can unlock it, and the alternative (no per-account bucket)
+lets a distributed attack test many passwords against one account. The default
+`basic` limiter is in-process and assumes one API replica; the scaled
+deployment sets `REDIS_URL` and shares all buckets across replicas (ADR 0011).
 
 | Method | Path | Required scope |
 | --- | --- | --- |

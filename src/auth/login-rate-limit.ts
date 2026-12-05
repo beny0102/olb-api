@@ -27,6 +27,8 @@ export interface LoginRateLimitOptions {
   maxPerAccount?: number;
   /** First account cooldown; doubles with every additional failure. */
   accountBackoffMs?: number;
+  /** Redis key prefix; login is the default and setup uses its own namespace. */
+  redisPrefix?: string;
 }
 
 export interface LoginRateLimiterContract {
@@ -35,6 +37,10 @@ export interface LoginRateLimiterContract {
   assertAllowed(ip: string, email: string, now?: number): Promise<void>;
   recordFailure(ip: string, email: string, now?: number): Promise<void>;
   recordSuccess(ip: string, email: string): Promise<void>;
+  /** Remaining account-only cooldown, zero when the account is not locked. */
+  accountLockRemainingMs(email: string, now?: number): Promise<number>;
+  /** Admin action: clears the account and block buckets, leaving IP buckets. */
+  clearAccountLock(email: string): Promise<void>;
   health(): Promise<boolean>;
   stop(): Promise<void>;
 }
@@ -132,6 +138,15 @@ export class LoginRateLimiter implements LoginRateLimiterContract {
     this.accounts.delete(normalizeEmail(email));
   }
 
+  async accountLockRemainingMs(email: string, now = Date.now()): Promise<number> {
+    const account = this.accounts.get(normalizeEmail(email));
+    return account && account.blockedUntil > now ? account.blockedUntil - now : 0;
+  }
+
+  async clearAccountLock(email: string): Promise<void> {
+    this.accounts.delete(normalizeEmail(email));
+  }
+
   async health(): Promise<boolean> {
     return true;
   }
@@ -223,6 +238,7 @@ export class RedisLoginRateLimiter implements LoginRateLimiterContract, OnModule
   private readonly maxPerIp: number;
   private readonly maxPerAccount: number;
   private readonly accountBackoffMs: number;
+  private readonly redisPrefix: string;
   private started = false;
 
   constructor(url: string, options: LoginRateLimitOptions = {}) {
@@ -231,6 +247,7 @@ export class RedisLoginRateLimiter implements LoginRateLimiterContract, OnModule
     this.maxPerIp = options.maxPerIp ?? DEFAULT_MAX_PER_IP;
     this.maxPerAccount = options.maxPerAccount ?? DEFAULT_MAX_PER_ACCOUNT;
     this.accountBackoffMs = options.accountBackoffMs ?? DEFAULT_ACCOUNT_BACKOFF_MS;
+    this.redisPrefix = options.redisPrefix ?? REDIS_PREFIX;
     this.client = createClient({ url, disableOfflineQueue: true });
     this.client.on("error", (error: unknown) => {
       this.logger.warn(`redis login limiter: ${errorMessage(error)}`);
@@ -305,6 +322,17 @@ export class RedisLoginRateLimiter implements LoginRateLimiterContract, OnModule
     );
   }
 
+  async accountLockRemainingMs(email: string): Promise<number> {
+    const ttl = await this.withRedis(() => this.client.pTTL(this.blockKey(email)));
+    return ttl > 0 ? ttl : 0;
+  }
+
+  async clearAccountLock(email: string): Promise<void> {
+    await this.withRedis(() =>
+      this.client.del([this.accountKey(email), this.blockKey(email)]),
+    );
+  }
+
   async health(): Promise<boolean> {
     if (!this.client.isOpen) return false;
     try {
@@ -321,19 +349,19 @@ export class RedisLoginRateLimiter implements LoginRateLimiterContract, OnModule
   }
 
   private identityKey(ip: string, email: string): string {
-    return `${REDIS_PREFIX}:identity:${digest(`${ip}|${normalizeEmail(email)}`)}`;
+    return `${this.redisPrefix}:identity:${digest(`${ip}|${normalizeEmail(email)}`)}`;
   }
 
   private addressKey(ip: string): string {
-    return `${REDIS_PREFIX}:address:${digest(ip)}`;
+    return `${this.redisPrefix}:address:${digest(ip)}`;
   }
 
   private accountKey(email: string): string {
-    return `${REDIS_PREFIX}:account:${digest(normalizeEmail(email))}`;
+    return `${this.redisPrefix}:account:${digest(normalizeEmail(email))}`;
   }
 
   private blockKey(email: string): string {
-    return `${REDIS_PREFIX}:block:${digest(normalizeEmail(email))}`;
+    return `${this.redisPrefix}:block:${digest(normalizeEmail(email))}`;
   }
 
   private async retryAfter(key: string): Promise<number> {

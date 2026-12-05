@@ -81,7 +81,7 @@ async function createTarget(): Promise<TargetApp> {
     id: TARGET_USER_ID,
     email: TARGET_EMAIL,
     name: "Target Admin",
-    passwordHash: hashPassword(TARGET_PASSWORD),
+    passwordHash: await hashPassword(TARGET_PASSWORD),
     status: "active",
     createdAt: CREATED_AT,
   });
@@ -471,7 +471,7 @@ describe("league import", () => {
       id: viewerId,
       email: viewerEmail,
       name: "Target Viewer",
-      passwordHash: hashPassword(viewerPassword),
+      passwordHash: await hashPassword(viewerPassword),
       status: "active",
       createdAt: CREATED_AT,
     });

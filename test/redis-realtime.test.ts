@@ -26,6 +26,8 @@ describe.skipIf(!redisUrl)("redis realtime and login limits", () => {
     if (observer?.isOpen) {
       const keys = await observer.keys("olb:login:*");
       if (keys.length > 0) await observer.del(keys);
+      const setupKeys = await observer.keys("olb:setup:*");
+      if (setupKeys.length > 0) await observer.del(setupKeys);
       await observer.quit();
     }
   });
@@ -108,6 +110,70 @@ describe.skipIf(!redisUrl)("redis realtime and login limits", () => {
     } finally {
       await first.stop().catch(() => undefined);
       await second.stop().catch(() => undefined);
+    }
+  });
+
+  it("keeps setup attempts in a redis namespace separate from login", async () => {
+    const options = {
+      windowMs: 60_000,
+      maxPerIdentity: 1,
+      maxPerIp: 100,
+    };
+    const loginLimiter = new RedisLoginRateLimiter(redisUrl!, options);
+    const setupLimiter = new RedisLoginRateLimiter(redisUrl!, {
+      ...options,
+      redisPrefix: "olb:setup",
+    });
+    const ip = "198.51.100.77";
+    const email = "setup-namespace@example.test";
+
+    try {
+      await loginLimiter.start();
+      await setupLimiter.start();
+
+      await loginLimiter.recordFailure(ip, email);
+      await expect(setupLimiter.assertAllowed(ip, email)).resolves.toBeUndefined();
+
+      await setupLimiter.recordFailure(ip, email);
+      const keys = await observer.keys("olb:setup:*");
+      expect(keys.length).toBeGreaterThan(0);
+      expect(keys.every((key) => !key.includes(email) && !key.includes(ip))).toBe(true);
+    } finally {
+      const keys = await observer.keys("olb:setup:*");
+      if (keys.length > 0) await observer.del(keys);
+      await loginLimiter.stop().catch(() => undefined);
+      await setupLimiter.stop().catch(() => undefined);
+    }
+  });
+
+  it("clears only the account lock when an admin unlocks it", async () => {
+    const limiter = new RedisLoginRateLimiter(redisUrl!, {
+      windowMs: 60_000,
+      maxPerIdentity: 100,
+      maxPerIp: 100,
+      maxPerAccount: 1,
+      accountBackoffMs: 60_000,
+    });
+    const email = `redis-unlock-${Date.now()}@example.test`;
+    const blockedIp = "198.51.100.88";
+    const unlockedIp = "198.51.100.89";
+
+    try {
+      await limiter.start();
+      await limiter.recordFailure(blockedIp, email);
+
+      await expect(limiter.accountLockRemainingMs(email)).resolves.toBeGreaterThan(0);
+      await expect(
+        limiter.assertAllowed(unlockedIp, email),
+      ).rejects.toBeInstanceOf(HttpException);
+
+      await limiter.clearAccountLock(email);
+      await expect(limiter.accountLockRemainingMs(email)).resolves.toBe(0);
+      await expect(
+        limiter.assertAllowed(unlockedIp, email),
+      ).resolves.toBeUndefined();
+    } finally {
+      await limiter.stop().catch(() => undefined);
     }
   });
 

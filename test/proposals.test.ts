@@ -205,6 +205,11 @@ describe("proposals", () => {
     await post(`/games/${owner}/proposals/${missing}/resolve`)
       .send({ status: "accepted" })
       .expect(404);
+
+    // A v4-shaped identifier is not a proposal id the API ever issues.
+    await post(`/games/${owner}/proposals/6f1c7a44-7a6b-4f4e-9a8b-2c3d4e5f6071/resolve`)
+      .send({ status: "accepted" })
+      .expect(404);
   });
 
   it("never appears in the game state or the event log", async () => {

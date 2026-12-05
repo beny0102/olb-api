@@ -1,5 +1,6 @@
 import type { INestApplication } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
+import { randomBytes, scryptSync } from "node:crypto";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AppModule } from "../src/app.module.js";
@@ -59,7 +60,9 @@ describe("auth login", () => {
 
   it("stores only a scrypt hash and a hashed session token", async () => {
     const user = await authStore.getUserByEmail(ADMIN_EMAIL);
-    expect(user?.passwordHash).toMatch(/^scrypt\$[0-9a-f]{32}\$[0-9a-f]{128}$/);
+    expect(user?.passwordHash).toMatch(
+      /^scrypt\$N=131072,r=8,p=1\$[0-9a-f]{32}\$[0-9a-f]{128}$/,
+    );
     expect(user?.passwordHash).not.toContain(ADMIN_PASSWORD);
 
     const response = await login().expect(200);
@@ -81,7 +84,7 @@ describe("auth login", () => {
       id: "0192f3d0-0000-7000-8002-000000008888",
       email: "disabled@liga-metropolitana.olb",
       name: "Disabled",
-      passwordHash: hashPassword("olb-demo-disabled"),
+      passwordHash: await hashPassword("olb-demo-disabled"),
       status: "disabled",
       createdAt: "2026-01-01T00:00:00.000Z",
     });
@@ -105,12 +108,46 @@ describe("auth login", () => {
       id: "0192f3d0-0000-7000-8002-000000000099",
       email,
       name: "Legacy User",
-      passwordHash: hashPassword("old-short"),
+      passwordHash: await hashPassword("old-short"),
       status: "active",
       createdAt: "2026-01-01T00:00:00.000Z",
     });
 
     await login(email, "old-short").expect(200);
+  });
+
+  it("verifies a hash without stored parameters and upgrades it on login", async () => {
+    const email = "legacy-format@liga-metropolitana.olb";
+    const password = "legacy-format-password-1";
+    const salt = randomBytes(16);
+    const legacy =
+      `scrypt$${salt.toString("hex")}` +
+      `$${scryptSync(password, salt, 64).toString("hex")}`;
+    const created = await authStore.createUser({
+      id: "0192f3d0-0000-7000-8002-000000000098",
+      email,
+      name: "Legacy Format",
+      passwordHash: legacy,
+      status: "active",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    expect(created.passwordHash).toBe(legacy);
+
+    await login(email, password).expect(200);
+
+    const upgraded = await authStore.getUserByEmail(email);
+    expect(upgraded?.passwordHash).toMatch(
+      /^scrypt\$N=131072,r=8,p=1\$[0-9a-f]{32}\$[0-9a-f]{128}$/,
+    );
+    await login(email, password).expect(200);
+  });
+
+  it("spends a verification on an unknown email instead of answering early", async () => {
+    const started = performance.now();
+    await login("nobody-timing@liga-metropolitana.olb", ADMIN_PASSWORD).expect(401);
+    // A skipped verification answers in a few milliseconds; scrypt at the
+    // current cost takes an order of magnitude longer even on a busy host.
+    expect(performance.now() - started).toBeGreaterThan(50);
   });
 
   it("answers 429 after five failed attempts for one identity", async () => {
@@ -199,7 +236,7 @@ describe("guarded auth endpoints", () => {
   it("creates missing seed rows without resetting an existing identity", async () => {
     const admin = await authStore.getUserByEmail(ADMIN_EMAIL);
     expect(admin).not.toBeNull();
-    const rotatedHash = hashPassword("rotated-admin-password-1");
+    const rotatedHash = await hashPassword("rotated-admin-password-1");
     await authStore.setPasswordHash(admin!.id, rotatedHash);
     const membershipsBefore = await authStore.listMemberships(admin!.id);
 

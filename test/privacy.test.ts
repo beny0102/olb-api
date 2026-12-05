@@ -122,7 +122,7 @@ beforeAll(async () => {
     id: OUTSIDER_USER_ID,
     email: OUTSIDER_EMAIL,
     name: "Outsider Admin",
-    passwordHash: hashPassword(OUTSIDER_PASSWORD),
+    passwordHash: await hashPassword(OUTSIDER_PASSWORD),
     status: "active",
     createdAt: CREATED_AT,
   });

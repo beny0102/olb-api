@@ -56,7 +56,7 @@ beforeAll(async () => {
     id: "0192f3d0-0000-7009-8000-000000000010",
     email: SCORER_EMAIL,
     name: "Scorer Only",
-    passwordHash: hashPassword(SCORER_PASSWORD),
+    passwordHash: await hashPassword(SCORER_PASSWORD),
     status: "active",
     createdAt: "2026-01-01T00:00:00.000Z",
   });

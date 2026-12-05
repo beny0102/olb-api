@@ -50,6 +50,12 @@ export class UsersController {
     return this.users.setPassword(auth, id, body);
   }
 
+  @Post("users/:id/unlock")
+  @HttpCode(200)
+  unlockUser(@CurrentAuth() auth: AuthContext, @Param("id") id: string) {
+    return this.users.unlockUser(auth, id);
+  }
+
   @Get("memberships")
   listMemberships(
     @CurrentAuth() auth: AuthContext,

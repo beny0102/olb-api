@@ -107,6 +107,7 @@ export interface EventStore {
   createProposal(input: CreateProposalInput): Promise<ProposalRecord>;
   listProposals(gameId: string, status?: ProposalStatus): Promise<ProposalRecord[]>;
   getProposal(id: string): Promise<ProposalRecord | null>;
+  /** Resolves only an open proposal; `null` means it was already decided. */
   resolveProposal(id: string, status: ProposalStatus): Promise<ProposalRecord | null>;
 
   /** Every explicit redaction of a game, ordered by event and field. */

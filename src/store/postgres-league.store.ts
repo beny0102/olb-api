@@ -1165,6 +1165,14 @@ export class PostgresLeagueStore implements LeagueStore {
     return rows[0] ? toGame(rows[0]) : null;
   }
 
+  async lockGame(id: string): Promise<boolean> {
+    const { rowCount } = await this.pool.query(
+      `SELECT 1 FROM games WHERE id = $1 FOR UPDATE`,
+      [id],
+    );
+    return (rowCount ?? 0) > 0;
+  }
+
   async importRoster(input: RosterImportInput): Promise<RosterImportResult> {
     const result: RosterImportResult = {
       dryRun: input.dryRun,

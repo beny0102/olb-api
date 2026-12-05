@@ -641,6 +641,10 @@ export class MemoryLeagueStore implements LeagueStore {
     return record ? this.enrichGame(record) : null;
   }
 
+  async lockGame(id: string): Promise<boolean> {
+    return this.games.has(id);
+  }
+
   async importRoster(input: RosterImportInput): Promise<RosterImportResult> {
     const result: RosterImportResult = {
       dryRun: input.dryRun,

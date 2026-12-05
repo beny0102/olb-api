@@ -79,7 +79,7 @@ beforeAll(async () => {
     id: SECOND_USER_ID,
     email: "outside@otra-liga.olb",
     name: "Outside User",
-    passwordHash: hashPassword("outside-password"),
+    passwordHash: await hashPassword("outside-password"),
     status: "active",
     createdAt: "2026-01-01T00:00:00.000Z",
   });

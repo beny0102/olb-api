@@ -5,7 +5,9 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from "@nestjs/common";
+import type pg from "pg";
 import {
   AUTH_STORE,
   DuplicateAuthRecordError,
@@ -26,9 +28,18 @@ import {
   MAX_PASSWORD_LENGTH,
 } from "../auth/credentials.js";
 import { hashPassword } from "../auth/passwords.js";
+import {
+  LOGIN_RATE_LIMITER,
+  type LoginRateLimiterContract,
+} from "../auth/login-rate-limit.js";
 import type { AuthContext } from "../auth/auth.service.js";
 import { uuidv7 } from "../domain/uuid7.js";
 import { LEAGUE_STORE, type LeagueStore } from "../store/league.store.js";
+import { PG_POOL } from "../store/pg.js";
+import {
+  hasSharedTransaction,
+  runStoreTransaction,
+} from "../store/unit-of-work.js";
 import {
   assertKnownFields,
   assertObject,
@@ -76,6 +87,9 @@ export class UsersService {
     @Inject(AUTH_STORE) private readonly auth: AuthStore,
     @Inject(LEAGUE_STORE) private readonly league: LeagueStore,
     @Inject(MembershipScopeService) private readonly scopes: MembershipScopeService,
+    @Inject(LOGIN_RATE_LIMITER)
+    private readonly loginLimiter: LoginRateLimiterContract,
+    @Optional() @Inject(PG_POOL) private readonly pool: pg.Pool | null = null,
   ) {}
 
   async listUsers(auth: AuthContext): Promise<PublicUser[]> {
@@ -112,38 +126,44 @@ export class UsersService {
       id: uuidv7(),
       email,
       name,
-      passwordHash: hashPassword(password),
+      passwordHash: await hashPassword(password),
       status: "active",
       createdAt: new Date().toISOString(),
     };
 
-    let created: UserRecord;
+    const transactional = hasSharedTransaction({
+      auth: this.auth,
+      league: this.league,
+      pool: this.pool,
+    });
     try {
-      created = await this.auth.createUser(userInput);
+      return await runStoreTransaction(
+        { auth: this.auth, league: this.league, pool: this.pool },
+        async (stores) => {
+          const created = await stores.auth.createUser(userInput);
+          const memberships: MembershipRecord[] = [];
+          for (const membership of membershipInputs) {
+            memberships.push(
+              await stores.auth.upsertMembership({
+                id: uuidv7(),
+                userId: created.id,
+                scopeType: membership.scopeType,
+                scopeId: membership.scopeId,
+                role: membership.role,
+                createdAt: new Date().toISOString(),
+              }),
+            );
+          }
+          return { user: toPublicUser(created), memberships };
+        },
+      );
     } catch (error) {
+      if (!transactional) {
+        await this.auth.deleteUser(userInput.id).catch(() => undefined);
+      }
       if (error instanceof DuplicateAuthRecordError) {
         throw new ConflictException("email already exists");
       }
-      throw error;
-    }
-
-    try {
-      const memberships: MembershipRecord[] = [];
-      for (const membership of membershipInputs) {
-        memberships.push(
-          await this.auth.upsertMembership({
-            id: uuidv7(),
-            userId: created.id,
-            scopeType: membership.scopeType,
-            scopeId: membership.scopeId,
-            role: membership.role,
-            createdAt: new Date().toISOString(),
-          }),
-        );
-      }
-      return { user: toPublicUser(created), memberships };
-    } catch (error) {
-      await this.auth.deleteUser(created.id).catch(() => undefined);
       throw error;
     }
   }
@@ -206,11 +226,22 @@ export class UsersService {
       user.email,
     );
 
-    if (!(await this.auth.setPasswordHash(user.id, hashPassword(password)))) {
+    if (!(await this.auth.setPasswordHash(user.id, await hashPassword(password)))) {
       throw new NotFoundException(`user ${id} not found`);
     }
     const sessionsRevoked = await this.auth.revokeSessionsByUser(user.id);
     return { updated: true, sessionsRevoked };
+  }
+
+  /** Clears the per-account login cooldown for a user of the caller's organization. */
+  async unlockUser(
+    auth: AuthContext,
+    id: string,
+  ): Promise<{ unlocked: true; userId: string }> {
+    const organizationId = this.callerOrganization(auth);
+    const user = await this.requireManagedUser(organizationId, id);
+    await this.loginLimiter.clearAccountLock(user.email);
+    return { unlocked: true, userId: user.id };
   }
 
   async listMemberships(

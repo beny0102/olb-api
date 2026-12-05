@@ -65,7 +65,7 @@ beforeAll(async () => {
     id: VIEWER_ID,
     email: VIEWER_EMAIL,
     name: "Viewer",
-    passwordHash: hashPassword(VIEWER_PASSWORD),
+    passwordHash: await hashPassword(VIEWER_PASSWORD),
     status: "active",
     createdAt: "2026-01-01T00:00:00.000Z",
   });
@@ -81,7 +81,7 @@ beforeAll(async () => {
     id: OUTSIDER_ID,
     email: OUTSIDER_EMAIL,
     name: "Otra Liga Admin",
-    passwordHash: hashPassword(OUTSIDER_PASSWORD),
+    passwordHash: await hashPassword(OUTSIDER_PASSWORD),
     status: "active",
     createdAt: "2026-01-01T00:00:00.000Z",
   });

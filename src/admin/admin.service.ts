@@ -5,7 +5,9 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from "@nestjs/common";
+import type { Pool } from "pg";
 import type { AuthContext } from "../auth/auth.service.js";
 import { uuidv7 } from "../domain/uuid7.js";
 import {
@@ -33,6 +35,7 @@ import {
   type TeamRecord,
   type TeamSeasonRecord,
 } from "../store/league.store.js";
+import { PG_POOL } from "../store/pg.js";
 import { EVENT_STORE, type EventStore } from "../store/store.js";
 import { CatalogAccessService } from "./catalog-access.service.js";
 import {
@@ -87,6 +90,7 @@ export class AdminService {
     @Inject(ScopesService) private readonly scopes: ScopesService,
     @Inject(CatalogAccessService) private readonly access: CatalogAccessService,
     @Inject(EVENT_STORE) private readonly events: EventStore,
+    @Optional() @Inject(PG_POOL) private readonly pool: Pool | null = null,
   ) {}
 
   async listOrganizations(
@@ -965,23 +969,46 @@ export class AdminService {
       awayTeam = away.teamName;
     }
 
-    const updated = await this.league.updateGame({
-      id: game.id,
-      seasonId,
-      competitionId,
-      homeTeamSeasonId,
-      awayTeamSeasonId,
-      homeTeam,
-      awayTeam,
-      scheduledStart: valueOr(scheduledStart, game.scheduledStart),
-      venue: valueOr(venue, game.venue),
-      coverage: valueOr(coverage, game.coverage),
-      dataSource: valueOr(dataSource, game.dataSource),
-      rulesProfile: hasField(input, "rulesProfile")
-        ? input.rulesProfile
-        : game.rulesProfile,
-      createdAt: game.createdAt,
-      lastSeq: game.lastSeq,
+    const updated = await this.league.transaction(async (league) => {
+      // The row lock serialises this identity check with an event append: once
+      // an append commits, the check below sees it and refuses the edit.
+      if (!(await league.lockGame(game.id))) {
+        throw new NotFoundException(`game ${id} not found`);
+      }
+      const current = await league.getGame(game.id);
+      if (!current) throw new NotFoundException(`game ${id} not found`);
+
+      if (identityChanged) {
+        if (await this.hasGameEvents(game.id)) {
+          throw new ConflictException(
+            "game has events; teams, season and competition are frozen",
+          );
+        }
+        if (await league.getGameSummary(game.id)) {
+          throw new ConflictException(
+            "game has a summary; teams, season and competition are frozen",
+          );
+        }
+      }
+
+      return league.updateGame({
+        id: game.id,
+        seasonId,
+        competitionId,
+        homeTeamSeasonId,
+        awayTeamSeasonId,
+        homeTeam,
+        awayTeam,
+        scheduledStart: valueOr(scheduledStart, game.scheduledStart),
+        venue: valueOr(venue, game.venue),
+        coverage: valueOr(coverage, game.coverage),
+        dataSource: valueOr(dataSource, game.dataSource),
+        rulesProfile: hasField(input, "rulesProfile")
+          ? input.rulesProfile
+          : game.rulesProfile,
+        createdAt: game.createdAt,
+        lastSeq: current.lastSeq,
+      });
     });
     if (!updated) throw new NotFoundException(`game ${id} not found`);
     return updated;
@@ -995,21 +1022,33 @@ export class AdminService {
     const season = await this.requireSeason(game.seasonId);
     this.access.assertGameManager(auth, season, game);
 
-    if (await this.hasGameEvents(game.id)) {
-      throw new ConflictException("game has events and cannot be deleted");
-    }
+    return this.league.transaction(async (league) => {
+      // Locks the shared `games` row. A concurrent append takes the same lock:
+      // either it commits first and this re-check sees the event, or this
+      // delete commits first and the append finds no game. Neither order can
+      // lose an event or report a false success.
+      if (!(await league.lockGame(game.id))) {
+        throw new NotFoundException(`game ${id} not found`);
+      }
 
-    const summary = await this.league.getGameSummary(game.id);
-    if (summary && summary.homeScore !== null && summary.awayScore !== null) {
-      throw new ConflictException("only a scheduled game can be deleted");
-    }
+      if (await this.hasGameEvents(game.id)) {
+        throw new ConflictException("game has events and cannot be deleted");
+      }
 
-    const eventDeleted = await this.events.deleteGame(game.id);
-    const catalogDeleted = await this.league.deleteGame(game.id);
-    if (!eventDeleted && !catalogDeleted) {
-      throw new NotFoundException(`game ${id} not found`);
-    }
-    return { deleted: true };
+      const summary = await league.getGameSummary(game.id);
+      if (summary && summary.homeScore !== null && summary.awayScore !== null) {
+        throw new ConflictException("only a scheduled game can be deleted");
+      }
+
+      if (!(await league.deleteGame(game.id))) {
+        throw new NotFoundException(`game ${id} not found`);
+      }
+      // With Postgres both stores share the `games` table, so the delete above
+      // already cascades to events and summaries on the same client. The
+      // memory store keeps two maps and needs its own removal.
+      if (!this.pool) await this.events.deleteGame(game.id);
+      return { deleted: true as const };
+    });
   }
 
   private async hasGameEvents(gameId: string): Promise<boolean> {
