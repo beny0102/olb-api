@@ -1,0 +1,43 @@
+name: olb-test
+
+# Throwaway Postgres and Redis for the integration suites. Both publish on
+# loopback only and keep their data on tmpfs, so `down -v` leaves nothing
+# behind. Never point TEST_DATABASE_URL at a real database: the tests drop and
+# create schemas.
+#
+#   npm run test:services:up
+#   TEST_DATABASE_URL=postgres://olb_test:olb_test@127.0.0.1:55432/olb_test \
+#   TEST_REDIS_URL=redis://127.0.0.1:56379 \
+#   npm test
+#   npm run test:services:down
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: olb_test
+      POSTGRES_PASSWORD: olb_test
+      POSTGRES_DB: olb_test
+      PGDATA: /var/lib/postgresql/data/pgdata
+    ports:
+      - "127.0.0.1:55432:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U olb_test -d olb_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:56379:6379"
+    tmpfs:
+      - /data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30

@@ -13,6 +13,8 @@
     "start": "node dist/main.js",
     "dev": "npm run build && node --watch dist/main.js",
     "test": "vitest run",
+    "test:services:up": "docker compose -f deploy/docker-compose.test.yml up -d --wait",
+    "test:services:down": "docker compose -f deploy/docker-compose.test.yml down -v",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "db:migrate": "node dist/scripts/migrate.js",
     "seed:demo": "node dist/scripts/seed-demo.js",

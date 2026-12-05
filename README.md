@@ -789,6 +789,26 @@ npm run typecheck
 npm test          # fold rules, lifecycle, HTTP reads, auth/scopes and admin writes
 ```
 
+### Running the full suite
+
+The Postgres and Redis integration suites are skipped unless their URLs are
+set. `deploy/docker-compose.test.yml` starts throwaway instances on loopback:
+Postgres on `55432` and Redis on `56379`, both with data on tmpfs. The
+credentials below are test-only.
+
+```bash
+npm run test:services:up
+
+TEST_DATABASE_URL=postgres://olb_test:olb_test@127.0.0.1:55432/olb_test \
+TEST_REDIS_URL=redis://127.0.0.1:56379 \
+npm test
+
+npm run test:services:down
+```
+
+`TEST_DATABASE_URL` must point at a disposable database: the tests create and
+drop schemas there.
+
 ## License
 
 Apache-2.0. Contributions use the DCO; see the
