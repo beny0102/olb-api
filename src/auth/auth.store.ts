@@ -112,6 +112,24 @@ export interface AuthStore {
 
   /** Replaces the stored password hash; `false` when the user is gone. */
   setPasswordHash(userId: string, passwordHash: string): Promise<boolean>;
+  /**
+   * Compare-and-swap used by login-time rehashing. `false` means the stored
+   * hash changed (for example an admin reset) and the login must not proceed.
+   */
+  setPasswordHashIfCurrent(
+    userId: string,
+    expectedHash: string,
+    passwordHash: string,
+  ): Promise<boolean>;
+
+  /**
+   * Locks the organization-scope org_admin membership rows until the current
+   * transaction ends. Every mutation that can remove the last active org
+   * admin takes this lock first, so two admins cannot remove each other.
+   */
+  lockOrganizationAdminMemberships(organizationId: string): Promise<void>;
+  /** Active users (not disabled) holding org_admin on the organization. */
+  countActiveOrganizationAdmins(organizationId: string): Promise<number>;
 
   ping(): Promise<void>;
 }
