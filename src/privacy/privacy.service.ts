@@ -99,18 +99,6 @@ export class PrivacyService {
       }
     }
 
-    const existing = await this.events.listRedactions(gameId);
-    const alreadyRedacted = new Set(
-      existing
-        .filter((record) => record.eventId === eventId)
-        .map((record) => record.fieldPath),
-    );
-    for (const field of fields) {
-      if (alreadyRedacted.has(field)) {
-        throw new ConflictException(`field "${field}" is already redacted`);
-      }
-    }
-
     const createdAt = new Date().toISOString();
     try {
       return await this.events.createRedactions(
@@ -159,10 +147,9 @@ export class PrivacyService {
     }
 
     const hits: FreeTextHit[] = [];
-    for (const game of await this.events.listGames()) {
+    const games = await this.events.listGamesByOrganizations([...organizationIds]);
+    for (const game of games) {
       if (hits.length >= MAX_SEARCH_RESULTS) break;
-      const organizationId = await this.access.getGameOrganization(game.id);
-      if (organizationId === null || !organizationIds.has(organizationId)) continue;
 
       const [events, redactions] = await Promise.all([
         this.events.listEvents(game.id, 0),

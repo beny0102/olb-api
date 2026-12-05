@@ -554,6 +554,28 @@ describe("free-text search", () => {
     expect(after.body.items).toEqual([]);
   });
 
+  it("searches games older than the recent-games cap", async () => {
+    const oldestId = await createGame();
+    await startGame(oldestId);
+    const note = await appendNote(oldestId, "aguja fuera del tope");
+    for (let index = 0; index < 100; index += 1) {
+      await createGame();
+    }
+
+    const found = await request(app.getHttpServer())
+      .get("/admin/free-text?q=aguja")
+      .set(bearer(adminToken))
+      .expect(200);
+    expect(found.body.items).toContainEqual({
+      gameId: oldestId,
+      eventId: note.id,
+      seq: note.seq,
+      type: "note",
+      field: "note.text",
+      snippet: "aguja fuera del tope",
+    });
+  });
+
   it("finds text inside note tags", async () => {
     const gameId = await createGame();
     await startGame(gameId);
