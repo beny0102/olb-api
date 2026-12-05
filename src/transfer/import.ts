@@ -436,6 +436,8 @@ export async function runLeagueImport(
     for (const entry of teamSeason.roster) {
       if (conflictedPlayers.has(entry.player.id)) continue;
 
+      // Imported identity stays private regardless of the exporting bundle:
+      // a file is not consent. Guardian consent records are never imported.
       const next: PlayerInput = {
         id: entry.player.id,
         organizationId,

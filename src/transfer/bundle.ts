@@ -70,6 +70,17 @@ export interface LeagueBundlePlayer {
   lastName: string;
 }
 
+export interface LeagueBundleConsent {
+  playerId: string;
+  scope: "public_name";
+  status: "active" | "revoked";
+  guardianName: string;
+  relationship: string | null;
+  grantedAt: string;
+  revokedAt: string | null;
+  recordedBy: string | null;
+}
+
 export interface LeagueBundleRosterEntry {
   id: string;
   player: LeagueBundlePlayer;
@@ -106,11 +117,14 @@ export interface LeagueBundleGame {
 export interface LeagueBundle {
   format: typeof LEAGUE_BUNDLE_FORMAT;
   exportedAt: string;
+  /** True when the bundle carries full names and consent records. */
+  identified: boolean;
   organization: LeagueBundleOrganization;
   seasons: LeagueBundleSeason[];
   teams: LeagueBundleTeam[];
   teamSeasons: LeagueBundleTeamSeason[];
   games: LeagueBundleGame[];
+  consents: LeagueBundleConsent[];
 }
 
 const ORGANIZATION_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -255,7 +269,11 @@ export function parseLeagueBundle(body: unknown): LeagueBundle {
       const playerInput = assertObject(entry.player);
       const playerId = requiredUuid(playerInput, "id");
       const firstName = requiredString(playerInput, "firstName", MAX_NAME);
-      const lastName = requiredString(playerInput, "lastName", MAX_NAME);
+      // Default exports mask non-public players: the public label stays in
+      // firstName and lastName is empty. An identified bundle must carry both.
+      const lastName = input.identified === true
+        ? requiredString(playerInput, "lastName", MAX_NAME)
+        : (optionalString(playerInput, "lastName", MAX_NAME) ?? "");
 
       const previous = playerClaims.get(playerId);
       if (previous) {
@@ -327,11 +345,15 @@ export function parseLeagueBundle(body: unknown): LeagueBundle {
   return {
     format: LEAGUE_BUNDLE_FORMAT,
     exportedAt,
+    identified: input.identified === true,
     organization,
     seasons,
     teams,
     teamSeasons,
     games,
+    // Consent travels only in identified exports. Import deliberately ignores
+    // it: identity consent is never re-created from a file.
+    consents: [],
   };
 }
 

@@ -20,6 +20,12 @@ function parseDryRun(value: string | undefined): boolean {
   throw new BadRequestException("dryRun must be true or false");
 }
 
+function parseIdentified(value: string | undefined): boolean {
+  if (value === undefined || value === "false") return false;
+  if (value === "true") return true;
+  throw new BadRequestException("identified must be true or false");
+}
+
 @Controller("admin")
 @UseGuards(AuthGuard)
 export class TransferController {
@@ -29,9 +35,14 @@ export class TransferController {
   async exportLeague(
     @CurrentAuth() auth: AuthContext,
     @Query("seasonId") seasonId: string | undefined,
+    @Query("identified") identified: string | undefined,
     @Res({ passthrough: true }) response: Response,
   ) {
-    const result = await this.transfer.exportLeague(auth, seasonId);
+    const result = await this.transfer.exportLeague(
+      auth,
+      seasonId,
+      parseIdentified(identified),
+    );
     response.setHeader("Content-Type", "application/json; charset=utf-8");
     response.setHeader(
       "Content-Disposition",
