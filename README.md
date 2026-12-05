@@ -67,8 +67,11 @@ cp deploy/.env.example deploy/.env
 # Build and start Postgres, API and web.
 docker compose -f deploy/docker-compose.yml up -d --build
 
-# Idempotent league catalog, demo users and memberships.
-docker compose -f deploy/docker-compose.yml run --rm api \
+# Opt-in seed. Pass the four SEED_*_PASSWORD values from the host env; the
+# script refuses to run without them.
+docker compose -f deploy/docker-compose.yml run --rm \
+  -e SEED_ADMIN_PASSWORD -e SEED_NORTE_PASSWORD \
+  -e SEED_TIBURONES_PASSWORD -e SEED_VERIFIER_PASSWORD api \
   node dist/scripts/seed-league.js
 
 # Optional: append the reproducible nine-inning game through the public API.
@@ -83,9 +86,10 @@ docker compose -f deploy/docker-compose.yml run --rm \
 | <http://localhost:3201/health> | Liveness, contract version and storage kind |
 | <http://localhost:3200/score> | Offline-first scorer, served by the web app |
 
-The API applies pending migrations on startup; `seed-league` is safe to run
-twice. Demo credentials are listed under [Authentication and scopes](#authentication-and-scopes)
-and must be replaced before any deployment that is not local.
+The API applies pending migrations on startup; `seed-league` only inserts
+missing rows, so a second run never resets a password, a public-name consent or
+another edited value. Seeding is opt-in and needs the password variables listed
+under [Seeds](#seeds); there are no built-in demo credentials.
 
 ### Multi-replica (optional)
 
@@ -101,11 +105,14 @@ cp deploy/.env.scaled.example deploy/.env
 # Set PUBLIC_ORIGIN to the address users actually open, then:
 docker compose -f deploy/docker-compose.scaled.yml up -d --build --scale api=2
 
-# Optional seed, after both replicas are healthy:
-docker compose -f deploy/docker-compose.scaled.yml exec --index 1 api \
+# Optional seed, after both replicas are healthy (export SEED_*_PASSWORD first):
+docker compose -f deploy/docker-compose.scaled.yml exec --index 1 \
+  -e SEED_ADMIN_PASSWORD -e SEED_NORTE_PASSWORD \
+  -e SEED_TIBURONES_PASSWORD -e SEED_VERIFIER_PASSWORD api \
   node dist/scripts/seed-league.js
 docker compose -f deploy/docker-compose.scaled.yml exec --index 1 \
-  -e API_URL=http://127.0.0.1:3001 api node dist/scripts/seed-full-game.js
+  -e API_URL=http://127.0.0.1:3001 -e SEED_ADMIN_PASSWORD api \
+  node dist/scripts/seed-full-game.js
 ```
 
 `PUBLIC_ORIGIN` is used by CORS and baked into the web bundle at build time; set
@@ -113,20 +120,24 @@ it before `up` and rebuild the web image if it changes. `REQUIRE_REDIS=1` makes
 startup and login fail closed when Redis is missing or unreachable. If Redis
 goes down at runtime, live SSE degrades to the viewer's polling fallback; game
 data already in Postgres is unaffected. The API health endpoint reports
-`realtime.mode`, `realtime.connected` and `realtime.sse` (`active`/`max`).
+`realtime.mode`, `realtime.connected` and `realtime.sse`
+(`active`/`max`/`maxPerIp`).
 
 Each API process caps concurrent SSE streams at `SSE_MAX_CONNECTIONS` (default
-500) and sends a `heartbeat` frame every `SSE_HEARTBEAT_MS` (default 15000). A
-connection over the cap gets `503`, which the viewer treats as a stream failure
-and falls back to 3-second polling. Probe a live game before raising the cap:
+500) and each client address at `SSE_MAX_PER_IP` (default 20); a heartbeat frame
+goes out every `SSE_HEARTBEAT_MS` (default 15000). A connection over the global
+cap gets `503`; an address over its own cap gets `429` with `Retry-After: 5`.
+The live viewer treats both as stream failures and falls back to 3-second
+polling (`src/components/live-game.tsx`), so a cap does not leave the page
+stalled. Probe a live game before raising the cap:
 
 ```bash
-BASE_URL=http://127.0.0.1:3601 GAME_ID=<live-game-uuid> \
+BASE_URL=http://127.0.0.1:3601 GAME_ID=<live-game-uuid> PASSWORD=... \
   CONNECTIONS=100 EVENTS=20 node deploy/sse-load.mjs
 
 # Or split streams and writes across both replicas inside the scaled network.
 BASE_URLS=http://api-1:3001,http://api-2:3001 GAME_ID=<live-game-uuid> \
-  CONNECTIONS=500 EVENTS=20 HOLD_MS=20000 node deploy/sse-load.mjs
+  PASSWORD=... CONNECTIONS=500 EVENTS=20 HOLD_MS=20000 node deploy/sse-load.mjs
 ```
 
 The 2026-11-23 local run with 500 streams split 250/250 across two replicas
@@ -158,10 +169,14 @@ docker compose -f deploy/docker-compose.yml down -v
 ```bash
 ./deploy/backup.sh                       # deploy/backups/olb-YYYYmmdd-HHMMSS.dump
 RETENTION_DAYS=14 ./deploy/backup.sh     # keep 14 days instead of 7
+./deploy/backup.sh --dry-run             # print what retention would delete
+BACKUP_AGE_RECIPIENT=age1... ./deploy/backup.sh  # write olb-*.dump.age
 BACKUP_CONTAINER=olb-postgres ./deploy/backup.sh   # dump the manual deployment
 
 # Restore into a scratch database. `olb` itself requires --force.
 ./deploy/restore.sh deploy/backups/olb-20261105-030000.dump --db olb_restore_test
+BACKUP_AGE_IDENTITY=keys.txt \
+  ./deploy/restore.sh deploy/backups/olb-20261105-030000.dump.age --db olb_restore_test
 RESTORE_CONTAINER=olb-postgres \
   ./deploy/restore.sh deploy/backups/olb-20261105-030000.dump --db olb_restore_test
 
@@ -170,11 +185,20 @@ docker exec olb-postgres dropdb -U postgres olb_restore_test
 ```
 
 `backup.sh` writes a custom-format archive (`pg_dump -Fc`), never a plain SQL
-file, and prunes by file age (`RETENTION_DAYS`, default 7). Before dumping it
-waits up to 30 seconds for `pg_isready`, so a backup taken while Postgres is
+file, and prunes by file age (`RETENTION_DAYS`, default 7); it prints each
+deleted file, and `--dry-run` lists them without writing or deleting anything.
+The script runs with `umask 077`: the backup directory is `0700` and dumps are
+`0600`, so the database contents are not readable by other local users. Set
+`BACKUP_AGE_RECIPIENT` to encrypt with `age`; the output is
+`olb-*.dump.age`, and a missing `age` binary fails clearly. Restore an encrypted
+archive with `BACKUP_AGE_IDENTITY` pointing at the private key. Before dumping
+it waits up to 30 seconds for `pg_isready`, so a backup taken while Postgres is
 still starting does not fail or capture a half-open server. After the dump it
 lists the archive with `pg_restore --list` and only then publishes the file; a
-truncated or unreadable dump exits non-zero and publishes nothing. A nightly
+truncated or unreadable dump exits non-zero and publishes nothing.
+
+Retention is not an erasure mechanism: a player deleted from the live database
+(including `?force=true`) remains inside backups until those backups age out. A nightly
 cron job:
 
 ```cron
@@ -201,8 +225,9 @@ manual deployment used on the tailnet host; the Compose package above stays the
 self-contained demo.
 
 ```bash
-./deploy/up.sh                    # build, start and seed
-SEED=0 ./deploy/up.sh             # build and start, leave the database alone
+./deploy/up.sh                    # build and start; seeds only when SEED=1
+SEED=1 SEED_ADMIN_PASSWORD=... SEED_NORTE_PASSWORD=... \
+  SEED_TIBURONES_PASSWORD=... SEED_VERIFIER_PASSWORD=... ./deploy/up.sh
 ./deploy/down.sh                  # stop both process groups (safe twice)
 ```
 
@@ -222,10 +247,22 @@ a printed URL has already answered. It refuses to start when `:3000` or `:3001`
 is already listening (`ss -ltn`), before building anything; a legacy scorer on
 `:3002` is no longer checked or started.
 
-With `SEED=1` (the default) it then runs `npm run seed:league` and
-`API_URL=http://127.0.0.1:<API_PORT> npm run seed:full`. Both are idempotent: on
-an already seeded database the catalog is unchanged and the completed game prints
-`already seeded`.
+`CORS_ORIGIN` is a comma-separated allowlist, never a wildcard. `up.sh` and both
+compose files set it; the `Dockerfile` deliberately sets no runtime origin, so
+the deployment must pass one. In production the API refuses to boot when
+`CORS_ORIGIN` is unset; outside production it defaults to
+`http://localhost:3000,http://127.0.0.1:3000`. Set `TRUST_PROXY=1` (or the
+number of trusted proxy hops) only when the API sits behind the gateway or
+another reverse proxy, so `req.ip` and the login/SSE per-IP limits see the
+client address; leave it unset for a directly exposed listener.
+
+With `SEED=1` it then runs `npm run seed:league` and
+`API_URL=http://127.0.0.1:<API_PORT> npm run seed:full`. Seeding is opt-in
+(default `SEED=0`) and both commands only create missing rows: a second run does
+not reset a password, a public-name consent or another edited value. The four
+`SEED_*_PASSWORD` variables are required when `SEED=1`; there are no built-in
+demo passwords. `seed:full` additionally needs `SEED_ADMIN_PASSWORD` (and uses
+`SEED_ADMIN_EMAIL`, default `admin@liga-metropolitana.olb`).
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -235,7 +272,11 @@ an already seeded database the catalog is unchanged and the completed game print
 | `API_PORT` | `3001` | API listener and public URL port |
 | `WEB_PORT` | `3000` | Web listener and public URL port (portal and `/score`) |
 | `DATABASE_URL` | `postgres://postgres:olb@127.0.0.1:5432/olb` | API and seed connection string |
-| `SEED` | `1` | `0` skips both seed commands |
+| `SEED` | `0` | `1` runs both seed commands; requires the four passwords below |
+| `SEED_ADMIN_PASSWORD` | — | Password for the seeded organization admin (required when `SEED=1`) |
+| `SEED_NORTE_PASSWORD` | — | Password for the seeded competition admin |
+| `SEED_TIBURONES_PASSWORD` | — | Password for the seeded team admin/scorer |
+| `SEED_VERIFIER_PASSWORD` | — | Password for the seeded verifier |
 | `RUN_DIR` | `deploy/run` | PID files (`api.pid`, `web.pid`) |
 | `LOG_DIR` | `deploy/logs` | `api.log`, `web.log` |
 
@@ -311,17 +352,23 @@ without it the in-memory store is seeded on demand.
 ```bash
 export DATABASE_URL=postgres://postgres:olb@localhost:5432/olb
 npm run db:migrate     # apply pending migrations (also runs on API startup)
-npm run seed:league    # idempotent Liga Metropolitana seed
+export SEED_ADMIN_PASSWORD=... SEED_NORTE_PASSWORD=... \
+  SEED_TIBURONES_PASSWORD=... SEED_VERIFIER_PASSWORD=...
+npm run seed:league    # create missing Liga Metropolitana rows
+export SEED_ADMIN_PASSWORD=...
 npm run seed:full      # completed nine-inning game through the running API
 ```
 
 The seed creates one organization, one active season, two divisions, four teams
-with 18-player rosters and eight scheduled games. It is fictional and safe to
-run twice: every row is upserted by its natural key.
+with 18-player rosters and eight scheduled games. It is fictional and
+create-only: existing organizations, players, rosters, games, users and
+memberships are left untouched, so running it twice never resets a password or
+a `namePublic` consent.
 
 `seed:full` runs against a live API (`API_URL`, default
-`http://127.0.0.1:3001`) after `seed:league`. It logs in as
-`SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD`, creates a Tiburones-Faros game with
+`http://127.0.0.1:3001`) after `seed:league`. It requires
+`SEED_ADMIN_PASSWORD` (it has no fallback) and logs in as `SEED_ADMIN_EMAIL` /
+that password, creates a Tiburones-Faros game with
 `full` coverage and appends a deterministic nine-inning log (final 5-3), so
 `/seasons/:id/games`, `/seasons/:id/stats` and `/seasons/:id/leaders` show a
 played game with non-empty batting and pitching leaders. The marker venue
@@ -370,12 +417,15 @@ Authentication is a Bearer token issued by `POST /auth/login` and kept as a
 SHA-256 hash in the `sessions` table. A session lasts seven days; logout revokes
 it. Email is matched case-insensitively. Passwords are stored with `scrypt`
 (`scrypt$<saltHex>$<hashHex>`), never in clear text, and no auth response
-includes the password hash.
+includes the password hash. Responses under `/admin`, `/auth` and `/setup`, and
+any request carrying an `Authorization` header, send
+`Cache-Control: no-store`; every response appends `Vary: Authorization`, and
+`X-Powered-By` is disabled.
 
 ```bash
 curl -X POST http://localhost:3000/auth/login \
   -H 'content-type: application/json' \
-  -d '{"email":"admin@liga-metropolitana.olb","password":"olb-demo-admin"}'
+  -d "{\"email\":\"admin@liga-metropolitana.olb\",\"password\":\"$SEED_ADMIN_PASSWORD\"}"
 ```
 
 Use the returned `token` on guarded endpoints:
@@ -388,20 +438,23 @@ curl -X POST http://localhost:3000/auth/logout -H "Authorization: Bearer $TOKEN"
 `POST /auth/logout` is idempotent: repeating it with the same token still
 answers `200`. Missing, malformed, expired or revoked tokens answer `401`.
 
-`npm run seed:league` also seeds demo identities. **These credentials are
-demo-only and must be replaced before any real deployment.**
+`npm run seed:league` also creates four fictional identities when they are
+missing. Passwords come only from `SEED_ADMIN_PASSWORD`,
+`SEED_NORTE_PASSWORD`, `SEED_TIBURONES_PASSWORD` and
+`SEED_VERIFIER_PASSWORD`; the API has no built-in demo password. A later seed
+run never updates an existing user's password or memberships.
 
-| Email | Password | Scope |
-| --- | --- | --- |
-| `admin@liga-metropolitana.olb` | `olb-demo-admin` | `org_admin` on the organization |
-| `norte@liga-metropolitana.olb` | `olb-demo-norte` | `competition_admin` on Zona Norte |
-| `tiburones@liga-metropolitana.olb` | `olb-demo-tiburones` | `team_admin` and `scorer` on the Tiburones team season |
-| `verificador@liga-metropolitana.olb` | `olb-demo-verificador` | `verifier` on Zona Norte |
+| Email | Scope |
+| --- | --- |
+| `admin@liga-metropolitana.olb` | `org_admin` on the organization |
+| `norte@liga-metropolitana.olb` | `competition_admin` on Zona Norte |
+| `tiburones@liga-metropolitana.olb` | `team_admin` and `scorer` on the Tiburones team season |
+| `verificador@liga-metropolitana.olb` | `verifier` on Zona Norte |
 
-The seed is idempotent and creates four users and five memberships (Tiburones
-holds two roles). Override the demo passwords with `SEED_ADMIN_PASSWORD`,
-`SEED_NORTE_PASSWORD`, `SEED_TIBURONES_PASSWORD` and `SEED_VERIFIER_PASSWORD`
-before seeding.
+The seed creates four users and five memberships (Tiburones holds two roles).
+Passwords must satisfy the policy below on first creation; they are not
+revalidated at login, so rotating the policy does not lock out an existing
+account.
 
 ### Bootstrap (setup)
 
@@ -423,16 +476,22 @@ curl -X POST http://localhost:3001/setup \
   -d '{
     "token": "...",
     "organization": { "name": "Liga Metropolitana", "slug": "liga-metropolitana" },
-    "admin": { "name": "Admin", "email": "admin@liga.olb", "password": "at-least-10-chars" }
+    "admin": { "name": "Admin", "email": "admin@liga.olb", "password": "at-least-12-chars" }
   }'
 ```
 
+`GET /setup/status` exposes only `{ "required": boolean }`, which is all the web
+wizard reads. `POST /setup` takes an advisory lock in Postgres, so two API
+replicas cannot both observe an empty user table and create a different first
+admin; the loser answers `409`. The memory store keeps a per-process queue.
+
 The token comes from `SETUP_TOKEN`, or from `deploy/.setup-token` (mode
 `0600`) when the env var is unset. On boot, if neither exists, the API
-generates 32 random bytes, writes the file and logs only its path. The token is
-never returned or logged, comparison is constant time, `/setup` allows five
-attempts per minute per IP, and a wrong token answers `401`. If the admin
-cannot be created after the organization row, the organization is deleted
+generates 32 random bytes, writes the file and logs only its path. The scaled
+compose has no default token and refuses to start until `SETUP_TOKEN` is set.
+The token is never returned or logged, comparison is constant time, `/setup`
+allows five attempts per minute per IP, and a wrong token answers `401`. If the
+admin cannot be created after the organization row, the organization is deleted
 again, so no orphan is left behind. After a successful setup the endpoint
 answers `409` even with the right token.
 
@@ -458,8 +517,11 @@ prints the organization slug, the admin email and the login URL
 All routes below require an `org_admin` membership. Only users holding a
 membership in the caller's organization are visible; another organization's
 user answers `404`, never `403`. Emails are unique case-insensitively (stored
-normalized, `409` on duplicates), passwords need at least 10 characters, and a
-password change revokes that user's sessions. An admin cannot disable their own
+normalized, `409` on duplicates). New or changed passwords need 12 to 128
+characters, cannot equal the account email or its local part, and cannot be one
+of a small embedded list of common passwords; a password change revokes that
+user's sessions. Login never revalidates the policy, so an older shorter
+password keeps working until it is changed. An admin cannot disable their own
 account or remove their own last `org_admin` membership (`409`).
 
 | Method | Path | Body / notes |
@@ -486,9 +548,12 @@ require a Bearer token and a membership that covers the target row. A missing
 token answers `401`; a token without the needed scope answers `403`; an invalid
 body answers `400`; an unknown reference answers `404`. Failed logins are
 throttled per address and email: five failures per fifteen-minute window, thirty
-per address, then `429` with `retryAfterSeconds`. The default `basic` limiter is
-in-process and assumes one API replica; the scaled deployment sets `REDIS_URL`
-and shares counters across replicas (ADR 0011).
+per address. The email-only bucket adds exponential backoff across addresses:
+after five failures it blocks for 30 seconds, doubling on each further failure
+up to the 15-minute window. A blocked attempt answers `429` with
+`retryAfterSeconds`. The default `basic` limiter is in-process and assumes one
+API replica; the scaled deployment sets `REDIS_URL` and shares all buckets
+across replicas (ADR 0011).
 
 | Method | Path | Required scope |
 | --- | --- | --- |
