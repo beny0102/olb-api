@@ -87,6 +87,28 @@ describe("startup configuration", () => {
     }
   });
 
+  it("requires a metrics token when metrics are enabled in production", () => {
+    try {
+      loadConfig({
+        NODE_ENV: "production",
+        DATABASE_URL: "postgres://olb:olb@db:5432/olb",
+        CORS_ORIGIN: "https://olb.example",
+        METRICS_ENABLED: "1",
+      });
+      expect.fail("configuration should have failed");
+    } catch (error) {
+      expect(error).toBeInstanceOf(ConfigError);
+      expect((error as ConfigError).problems.join("\n")).toContain(
+        "METRICS_TOKEN is required when METRICS_ENABLED=1 in production",
+      );
+    }
+  });
+
+  it("parses the Postgres connection timeout", () => {
+    expect(loadConfig({ PG_CONNECTION_TIMEOUT_MS: "750" }).pgConnectionTimeoutMs).toBe(750);
+    expect(() => loadConfig({ PG_CONNECTION_TIMEOUT_MS: "50" })).toThrow(ConfigError);
+  });
+
   it("reports every invalid value at once without echoing secrets", () => {
     try {
       loadConfig({

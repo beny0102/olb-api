@@ -1,3 +1,4 @@
+import { filter } from "rxjs";
 import { afterEach, describe, expect, it } from "vitest";
 import { initialState, type GameState } from "@olb/contract/domain";
 import { MemoryGameStreamBus } from "../src/games/game-stream.bus.js";
@@ -46,6 +47,21 @@ describe("GameStreamService", () => {
     await service.publish("game-1", state(6));
 
     expect(received.map((entry) => entry.lastSeq)).toEqual([6]);
+  });
+
+  it("replays an update published before the snapshot cursor is set", async () => {
+    const { service, received } = await setup();
+
+    service.observe("game-2", -1);
+    await service.publish("game-2", state(0));
+    service.observe("game-2", 0);
+    service
+      .watch("game-2")
+      .pipe(filter((update) => update.state.lastSeq > 0))
+      .subscribe((update) => received.push(update.state));
+    await service.publish("game-2", state(1));
+
+    expect(received.map((entry) => entry.lastSeq)).toEqual([1]);
   });
 
   it("delivers the first event at seq 0", async () => {

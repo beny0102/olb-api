@@ -4,6 +4,7 @@ import { isRealtimeMessage, parseAnyEvent } from "@olb/contract";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AppModule } from "../src/app.module.js";
+import { configureBodyParsers } from "../src/body-parsers.js";
 import { GameNotFoundFilter } from "../src/filters/game-not-found.filter.js";
 import { login, seedTestAuth } from "./support/auth.js";
 
@@ -15,6 +16,7 @@ beforeAll(async () => {
 
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
   app = moduleRef.createNestApplication();
+  configureBodyParsers(app);
   app.useGlobalFilters(new GameNotFoundFilter());
   await app.init();
 
@@ -676,6 +678,44 @@ describe("olb-api", () => {
     expect(foreignRevision.body.message).toBe(
       `revisionOf event ${foreignId} belongs to another game`,
     );
+  });
+
+  it("accepts 900 KB JSON and rejects bodies over 1 MB", async () => {
+    await post("/games")
+      .send({
+        homeTeam: "Marlins",
+        awayTeam: "Tiburones",
+        padding: "x".repeat(900 * 1024),
+      })
+      .expect(201);
+
+    await post("/games")
+      .send({
+        homeTeam: "Marlins",
+        awayTeam: "Tiburones",
+        padding: "y".repeat(1024 * 1024),
+      })
+      .expect(413);
+  });
+
+  it("rejects an anonymous oversized import before the 10 MB parser", async () => {
+    await request(app.getHttpServer())
+      .post("/admin/import")
+      .set("content-type", "application/json")
+      .send({ padding: "z".repeat(11 * 1024 * 1024) })
+      .expect(401);
+  });
+
+  it("rate limits anonymous import attempts before parsing", async () => {
+    const statuses: number[] = [];
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const response = await request(app.getHttpServer())
+        .post("/admin/import")
+        .send({});
+      statuses.push(response.status);
+    }
+    expect(statuses[0]).toBe(401);
+    expect(statuses.at(-1)).toBe(429);
   });
 
   it("answers 404 for an invalid game id instead of a storage error", async () => {

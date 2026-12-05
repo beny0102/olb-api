@@ -1,7 +1,9 @@
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { AuditLog } from "../src/audit/audit-log.service.js";
 import { PostgresAuthStore } from "../src/auth/postgres-auth.store.js";
 import { PostgresLeagueStore } from "../src/store/postgres-league.store.js";
+import { PostgresEventStore } from "../src/store/postgres.store.js";
 import { runMigrations } from "../src/store/migrations.js";
 import { purgeRedactedEvents } from "../src/scripts/purge-redacted-events.js";
 import { uuidv7 } from "../src/domain/uuid7.js";
@@ -41,11 +43,21 @@ describe.skipIf(!databaseUrl)("phase 4A data integrity (postgres)", () => {
     }
   });
 
-  async function createGame(id = uuidv7()): Promise<string> {
+  async function createGame(id = uuidv7(), organizationId: string | null = null): Promise<string> {
     await pool.query(
-      `INSERT INTO games (id, home_team, away_team, scheduled_start, created_at)
-       VALUES ($1, 'Local', 'Visitante', now(), now())`,
-      [id],
+      `INSERT INTO games (id, home_team, away_team, scheduled_start, created_at, organization_id)
+       VALUES ($1, 'Local', 'Visitante', now(), now(), $2)`,
+      [id, organizationId],
+    );
+    return id;
+  }
+
+  async function createOrganization(): Promise<string> {
+    const id = uuidv7();
+    await pool.query(
+      `INSERT INTO organizations (id, name, slug, created_at)
+       VALUES ($1, 'Integrity', $2, now())`,
+      [id, `integrity-${id}`],
     );
     return id;
   }
@@ -100,6 +112,33 @@ describe.skipIf(!databaseUrl)("phase 4A data integrity (postgres)", () => {
       [gameId],
     );
     expect(rows[0]?.body.payload.text).toBe("texto privado");
+  });
+
+  it("rejects UPDATE, DELETE and TRUNCATE on audit_log without the purge setting", async () => {
+    const gameId = await createGame();
+    const auditId = uuidv7();
+    await pool.query(
+      `INSERT INTO audit_log (id, occurred_at, action, target_type, target_id)
+       VALUES ($1, now(), 'event.purge', 'game', $2)`,
+      [auditId, gameId],
+    );
+
+    const update = await rejection(
+      pool.query(`UPDATE audit_log SET action = 'player.delete' WHERE id = $1`, [auditId]),
+    );
+    expect(update).toBe("23000");
+    const remove = await rejection(
+      pool.query(`DELETE FROM audit_log WHERE id = $1`, [auditId]),
+    );
+    expect(remove).toBe("23000");
+    const truncate = await rejection(pool.query(`TRUNCATE audit_log`));
+    expect(truncate).toBe("23000");
+
+    const { rows } = await pool.query<{ action: string }>(
+      `SELECT action FROM audit_log WHERE id = $1`,
+      [auditId],
+    );
+    expect(rows[0]?.action).toBe("event.purge");
   });
 
   it("allows updates and deletes only inside a transaction that opts in", async () => {
@@ -398,7 +437,7 @@ describe.skipIf(!databaseUrl)("phase 4A data integrity (postgres)", () => {
       [body.id, gameId],
     );
 
-    const dryRun = await purgeRedactedEvents(pool, { dryRun: true, confirm: false, gameId });
+    const dryRun = await purgeRedactedEvents(pool, { dryRun: true, confirm: false, actor: "operator", gameId });
     expect(dryRun).toMatchObject({
       gamesScanned: 1,
       eventsScanned: 1,
@@ -412,10 +451,10 @@ describe.skipIf(!databaseUrl)("phase 4A data integrity (postgres)", () => {
     expect(before.rows[0]?.body.payload.text).toBe("texto privado");
 
     await expect(
-      purgeRedactedEvents(pool, { dryRun: false, confirm: false, gameId }),
+      purgeRedactedEvents(pool, { dryRun: false, confirm: false, actor: "operator", gameId }),
     ).rejects.toThrow(/--confirm/);
 
-    const summary = await purgeRedactedEvents(pool, { dryRun: false, confirm: true, gameId });
+    const summary = await purgeRedactedEvents(pool, { dryRun: false, confirm: true, actor: "operator", gameId });
     expect(summary.eventsUpdated).toBe(1);
 
     const after = await pool.query<{ body: EventBody }>(
@@ -434,22 +473,128 @@ describe.skipIf(!databaseUrl)("phase 4A data integrity (postgres)", () => {
       target_id: string;
       metadata: Record<string, unknown>;
     }>(
-      `SELECT action, target_id, metadata FROM audit_log WHERE action = 'event.purge'`,
+      `SELECT action, target_id, metadata FROM audit_log
+        WHERE action = 'event.purge' AND target_id = $1`,
+      [gameId],
     );
     expect(audit.rows).toHaveLength(1);
     expect(audit.rows[0]).toMatchObject({
       action: "event.purge",
       target_id: gameId,
-      metadata: { events: 1 },
+      metadata: { events: 1, actor: "operator", organization: "none" },
     });
     expect(JSON.stringify(audit.rows[0])).not.toContain("texto privado");
 
-    const again = await purgeRedactedEvents(pool, { dryRun: false, confirm: true, gameId });
+    const again = await purgeRedactedEvents(pool, { dryRun: false, confirm: true, actor: "operator", gameId });
     expect(again.eventsUpdated).toBe(0);
     const auditAgain = await pool.query<{ count: number }>(
-      `SELECT count(*)::int AS count FROM audit_log WHERE action = 'event.purge'`,
+      `SELECT count(*)::int AS count FROM audit_log
+        WHERE action = 'event.purge' AND target_id = $1`,
+      [gameId],
     );
     expect(auditAgain.rows[0]?.count).toBe(1);
+  });
+
+  it("filters free-text search in SQL, including array paths and redactions", async () => {
+    const organizationId = await createOrganization();
+    const gameId = await createGame(uuidv7(), organizationId);
+    const body = eventBody(gameId, 0, {
+      type: "game.start",
+      payload: {
+        startedAt: "2026-04-11T23:40:00.000Z",
+        umpires: [{ name: "Umpiro Búsqueda", role: "plate" }],
+      },
+    });
+    await insertEvent(gameId, body);
+
+    const events = new PostgresEventStore(pool);
+    const found = await events.searchPrivateEvents(
+      [organizationId],
+      "umpiro",
+      10,
+    );
+    expect(found).toHaveLength(1);
+    expect(found[0]?.event.id).toBe(body.id);
+    expect(found[0]?.redactedFields).toEqual([]);
+
+    await pool.query(
+      `INSERT INTO event_redactions (event_id, game_id, field_path, reason, created_at)
+       VALUES ($1, $2, 'game.start.umpires[].name', 'test', now())`,
+      [body.id, gameId],
+    );
+    const redacted = await events.searchPrivateEvents(
+      [organizationId],
+      "umpiro",
+      10,
+    );
+    expect(redacted).toEqual([]);
+
+    const otherOrganization = await createOrganization();
+    const isolated = await events.searchPrivateEvents(
+      [otherOrganization],
+      "umpiro",
+      10,
+    );
+    expect(isolated).toEqual([]);
+  });
+
+  it("commits redactions and their audit row together", async () => {
+    const organizationId = await createOrganization();
+    const gameId = await createGame(uuidv7(), organizationId);
+    const first = eventBody(gameId, 0);
+    const second = eventBody(gameId, 1);
+    await insertEvent(gameId, first);
+    await insertEvent(gameId, second);
+    const events = new PostgresEventStore(pool);
+
+    await events.transaction(async (store, context) => {
+      await store.createRedactions([
+        {
+          eventId: first.id,
+          gameId,
+          fieldPath: "note.text",
+          reason: "request",
+          actorUserId: null,
+          createdAt: "2026-04-11T23:40:00.000Z",
+        },
+      ]);
+      await new AuditLog(context.audit!).record({
+        actorUserId: null,
+        organizationId,
+        action: "event.redact",
+        targetType: "game",
+        targetId: gameId,
+        metadata: { fields: 1 },
+      });
+    });
+
+    await expect(
+      events.transaction(async (store, context) => {
+        await store.createRedactions([
+          {
+            eventId: second.id,
+            gameId,
+            fieldPath: "note.text",
+            reason: "request",
+            actorUserId: null,
+            createdAt: "2026-04-11T23:40:00.000Z",
+          },
+        ]);
+        throw new Error(`audit failed after ${context.audit ? "binding" : "missing"} store`);
+      }),
+    ).rejects.toThrow("audit failed");
+
+    const redactions = await pool.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM event_redactions WHERE game_id = $1`,
+      [gameId],
+    );
+    const audit = await pool.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM audit_log
+        WHERE action = 'event.redact' AND target_id = $1`,
+      [gameId],
+    );
+    expect(redactions.rows[0]?.count).toBe(1);
+    expect(audit.rows[0]?.count).toBe(1);
   });
 
   it("stores a migration checksum and fails when an applied migration changes", async () => {

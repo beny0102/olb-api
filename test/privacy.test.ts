@@ -595,6 +595,59 @@ describe("free-text search", () => {
     });
   });
 
+  it("finds text inside array paths such as game.start umpires", async () => {
+    const gameId = await createGame();
+    await startGame(gameId, {
+      umpires: [{ name: "Umpiro Búsqueda", role: "plate" }],
+    });
+
+    const found = await request(app.getHttpServer())
+      .get("/admin/free-text?q=umpiro")
+      .set(bearer(adminToken))
+      .expect(200);
+    expect(found.body.items).toContainEqual({
+      gameId,
+      eventId: expect.any(String),
+      seq: 0,
+      type: "game.start",
+      field: "game.start.umpires[].name",
+      snippet: "Umpiro Búsqueda",
+    });
+  });
+
+  it("paginates hits and audits the search without the query text", async () => {
+    const gameId = await createGame();
+    await startGame(gameId);
+    await appendNote(gameId, "paginada primera");
+    await appendNote(gameId, "paginada segunda");
+
+    const first = await request(app.getHttpServer())
+      .get("/admin/free-text?q=paginada&limit=1&offset=0")
+      .set(bearer(adminToken))
+      .expect(200);
+    const second = await request(app.getHttpServer())
+      .get("/admin/free-text?q=paginada&limit=1&offset=1")
+      .set(bearer(adminToken))
+      .expect(200);
+    expect(first.body.items).toHaveLength(1);
+    expect(second.body.items).toHaveLength(1);
+    expect(first.body.items[0].snippet).not.toBe(second.body.items[0].snippet);
+
+    const audit = await request(app.getHttpServer())
+      .get("/admin/audit-log?limit=100")
+      .set(bearer(adminToken))
+      .expect(200);
+    const searches = (audit.body.entries as Array<Record<string, unknown>>).filter(
+      (entry) => entry.action === "search.free_text",
+    );
+    expect(searches.length).toBeGreaterThan(0);
+    expect(searches[0]).toMatchObject({
+      targetType: "search",
+      metadata: { queryLength: 8, hits: expect.any(Number) },
+    });
+    expect(JSON.stringify(searches[0])).not.toContain("paginada");
+  });
+
   it("searches and redacts actor.id for organization admins", async () => {
     const gameId = await createGame();
     await startGame(gameId);

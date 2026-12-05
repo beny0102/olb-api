@@ -141,6 +141,7 @@ describe("GET /admin/audit-log", () => {
     ).expect(200);
     expect(first.body.entries).toHaveLength(2);
     expect(first.body).toMatchObject({ limit: 2, offset: 0 });
+    expect(Number(first.headers["x-total-count"])).toBeGreaterThanOrEqual(2);
 
     const second = await auth(
       request(app.getHttpServer()).get("/admin/audit-log?limit=2&offset=2"),

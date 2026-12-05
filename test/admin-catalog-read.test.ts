@@ -72,6 +72,11 @@ describe("admin catalog reads", () => {
       "Mantarrayos",
     ]);
     expect(response.headers["x-total-count"]).toBe("4");
+
+    await get(
+      `/admin/organizations/${SEED_ORGANIZATION_ID}/teams?limit=1001`,
+      adminToken,
+    ).expect(400);
   });
 
   it("lists every team of the organization for an organization admin", async () => {

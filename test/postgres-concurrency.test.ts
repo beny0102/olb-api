@@ -24,11 +24,14 @@ describe.skipIf(!enabled)("service concurrency on Postgres", () => {
   let pool: Pool;
   let league: LeagueStore;
   let previousDatabaseUrl: string | undefined;
+  let previousConnectionTimeout: string | undefined;
   let token: string;
 
   beforeAll(async () => {
     const databaseUrl = process.env.TEST_DATABASE_URL!;
     previousDatabaseUrl = process.env.DATABASE_URL;
+    previousConnectionTimeout = process.env.PG_CONNECTION_TIMEOUT_MS;
+    process.env.PG_CONNECTION_TIMEOUT_MS = "750";
     admin = new Pool({ connectionString: databaseUrl });
     await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
     await admin.query(`CREATE SCHEMA "${schema}"`);
@@ -56,6 +59,8 @@ describe.skipIf(!enabled)("service concurrency on Postgres", () => {
     await admin.end();
     if (previousDatabaseUrl === undefined) delete process.env.DATABASE_URL;
     else process.env.DATABASE_URL = previousDatabaseUrl;
+    if (previousConnectionTimeout === undefined) delete process.env.PG_CONNECTION_TIMEOUT_MS;
+    else process.env.PG_CONNECTION_TIMEOUT_MS = previousConnectionTimeout;
   });
 
   function send(method: "post" | "patch" | "delete", path: string) {
@@ -199,6 +204,43 @@ describe.skipIf(!enabled)("service concurrency on Postgres", () => {
       .send({ ...target, venue: "Parque Nuevo" })
       .expect(200);
     expect(rescheduled.body).toMatchObject({ venue: "Parque Nuevo" });
+  });
+
+  it("never asks for a second connection while a transaction client is held", async () => {
+    const gameId = await createCatalogGame();
+    const held = [];
+    for (let index = 0; index < pool.options.max! - 1; index += 1) {
+      held.push(await pool.connect());
+    }
+    try {
+      await send("patch", `/admin/games/${gameId}`)
+        .send({ venue: "Sin bloqueo" })
+        .expect(200);
+    } finally {
+      for (const client of held) client.release();
+    }
+  });
+
+  it("does not lose one field when two PATCHes run concurrently", async () => {
+    const gameId = await createCatalogGame();
+
+    const [venue, start] = await Promise.all([
+      send("patch", `/admin/games/${gameId}`)
+        .send({ venue: "Parque Concurrente" })
+        .then((response) => response),
+      send("patch", `/admin/games/${gameId}`)
+        .send({ scheduledStart: "2026-07-01T23:00:00.000Z" })
+        .then((response) => response),
+    ]);
+
+    expect([venue.status, start.status]).toEqual([200, 200]);
+    const current = await request(app.getHttpServer())
+      .get(`/games/${gameId}`)
+      .expect(200);
+    expect(current.body).toMatchObject({
+      venue: "Parque Concurrente",
+      scheduledStart: "2026-07-01T23:00:00.000Z",
+    });
   });
 
   it("resolves a proposal once under two concurrent resolvers", async () => {

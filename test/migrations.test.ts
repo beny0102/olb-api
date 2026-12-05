@@ -4,7 +4,7 @@ import { seedAuth, SEED_AUTH_EMAILS } from "../src/auth/auth-seed.js";
 import { SEED_TEAM_SEASON_IDS } from "../src/scripts/league-seed.js";
 import { PostgresAuthStore } from "../src/auth/postgres-auth.store.js";
 import { seedLeague } from "../src/scripts/league-seed.js";
-import { runMigrations } from "../src/store/migrations.js";
+import { migrationChecksum, runMigrations } from "../src/store/migrations.js";
 import { PostgresLeagueStore } from "../src/store/postgres-league.store.js";
 import { TEST_SEED_PASSWORDS } from "./support/auth.js";
 
@@ -24,6 +24,13 @@ interface CountsRow {
   memberships: number;
   migration_rows: number;
 }
+
+describe("migration checksums", () => {
+  it("normalises whitespace before hashing", () => {
+    expect(migrationChecksum(" SELECT 1;\n")).toBe(migrationChecksum("SELECT\n1;"));
+    expect(migrationChecksum("SELECT 1;")).not.toBe(migrationChecksum("SELECT 2;"));
+  });
+});
 
 describe.skipIf(!databaseUrl)("migrations and seed (postgres)", () => {
   let admin: pg.Pool;
@@ -187,6 +194,17 @@ describe.skipIf(!databaseUrl)("migrations and seed (postgres)", () => {
       namePublic: false,
       displayName: "#2",
     });
+  });
+
+  it("baselines a missing checksum on the next run", async () => {
+    await pool.query(
+      `UPDATE schema_migrations SET checksum = NULL WHERE version = '001_league_domain'`,
+    );
+    expect(await runMigrations(pool)).toEqual([]);
+    const { rows } = await pool.query<{ checksum: string | null }>(
+      `SELECT checksum FROM schema_migrations WHERE version = '001_league_domain'`,
+    );
+    expect(rows[0]?.checksum).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it("serializes concurrent migration runs", async () => {

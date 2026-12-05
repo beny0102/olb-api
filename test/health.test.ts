@@ -108,10 +108,28 @@ describe("readiness details", () => {
     expect(report.migrations).toBe(false);
   });
 
-  it("is not ready when Redis realtime is configured but unhealthy", async () => {
+  it("stays ready with degraded realtime when Redis is optional", async () => {
     const report = await service({
       stream: { kind: "redis", health: async () => false },
     }).check();
+    expect(report.ready).toBe(true);
+    expect(report.realtime).toBe(false);
+  });
+
+  it("is not ready when Redis is required and unhealthy", async () => {
+    const required = loadConfig({
+      REQUIRE_REDIS: "true",
+      REDIS_URL: "redis://127.0.0.1:6379",
+    });
+    const store = {
+      kind: "memory",
+      ping: async () => undefined,
+    } as EventStore;
+    const stream = {
+      kind: "redis",
+      health: async () => false,
+    } as GameStreamService;
+    const report = await new ReadinessService(store, stream, required, null).check();
     expect(report.ready).toBe(false);
     expect(report.realtime).toBe(false);
   });

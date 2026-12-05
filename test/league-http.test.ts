@@ -60,6 +60,13 @@ describe("league reads over the seeded catalog", () => {
       .expect(200);
     expect(all.body).toHaveLength(2);
     expect(all.headers["x-total-count"]).toBe("2");
+
+    await request(app.getHttpServer())
+      .get(`/seasons/${SEED_SEASON_ID}/competitions?limit=1001`)
+      .expect(400);
+    await request(app.getHttpServer())
+      .get(`/seasons/${SEED_SEASON_ID}/competitions?offset=1.5`)
+      .expect(400);
   });
 
   it("lists one active season and filters by organization", async () => {
