@@ -15,6 +15,7 @@
     "test": "vitest run",
     "test:services:up": "docker compose -f deploy/docker-compose.test.yml up -d --wait",
     "test:services:down": "docker compose -f deploy/docker-compose.test.yml down -v",
+    "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "db:migrate": "node dist/scripts/migrate.js",
     "seed:demo": "node dist/scripts/seed-demo.js",
@@ -35,13 +36,17 @@
     "rxjs": "^7.8.1"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@nestjs/testing": "^11.0.0",
     "@types/express": "^5.0.0",
     "@types/node": "^22.10.0",
     "@types/pg": "^8.11.10",
     "@types/supertest": "^6.0.2",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
     "supertest": "^7.0.0",
     "typescript": "^5.7.0",
+    "typescript-eslint": "^8.74.0",
     "vitest": "5.1.1"
   }
 }
