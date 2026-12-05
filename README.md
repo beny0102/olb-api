@@ -31,7 +31,8 @@ npm start
 
 Without `DATABASE_URL` the API uses an in-memory store. It is the default so
 that `npm test` and a first run need no services, and it loses everything on
-restart. Use it for development and tests only: database cascades, polymorphic
+restart. Production refuses to boot without `DATABASE_URL` unless the operator
+sets `ALLOW_MEMORY_STORE=1`. Use it for development and tests only: database cascades, polymorphic
 membership cleanup, append-only triggers and migration checks are Postgres
 behaviour, and the memory store approximates them in process where practical.
 
@@ -163,7 +164,8 @@ re-reads configuration.
 | --- | --- | --- |
 | `NODE_ENV` | `development` | Set to `production` |
 | `PORT` | `3000` | Optional; the image sets `3001` |
-| `DATABASE_URL` | memory store | **Required** |
+| `DATABASE_URL` | memory store | **Required** unless `ALLOW_MEMORY_STORE=1` |
+| `ALLOW_MEMORY_STORE` | `false` | Explicit opt-in for the in-memory store; destructive |
 | `PGSSL` | `false` | Optional; `true` enables TLS and verifies the server certificate |
 | `PGSSL_REJECT_UNAUTHORIZED` | `true` | `false` disables verification; throwaway environments only |
 | `PGSSL_CA` | unset | Optional PEM CA bundle for a private Postgres certificate |

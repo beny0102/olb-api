@@ -82,9 +82,21 @@ describe("startup configuration", () => {
     } catch (error) {
       expect(error).toBeInstanceOf(ConfigError);
       const problems = (error as ConfigError).problems.join("\n");
-      expect(problems).toContain("DATABASE_URL is required in production");
+      expect(problems).toContain(
+        "DATABASE_URL is required in production unless ALLOW_MEMORY_STORE=1",
+      );
       expect(problems).toContain("CORS_ORIGIN is required in production");
     }
+  });
+
+  it("allows the memory store in production only with an explicit opt-in", () => {
+    const config = loadConfig({
+      NODE_ENV: "production",
+      ALLOW_MEMORY_STORE: "1",
+      CORS_ORIGIN: "https://olb.example",
+    });
+    expect(config.databaseUrl).toBeNull();
+    expect(config.allowMemoryStore).toBe(true);
   });
 
   it("requires a metrics token when metrics are enabled in production", () => {

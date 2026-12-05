@@ -52,6 +52,8 @@ export interface AppConfig {
   readonly setupToken: string | null;
   readonly setupTokenFile: string | null;
   readonly allowKnownDemoPasswords: boolean;
+  /** Production opt-in for the in-memory store; development and test ignore it. */
+  readonly allowMemoryStore: boolean;
 }
 
 export class ConfigError extends Error {
@@ -199,8 +201,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ["postgres:", "postgresql:"],
     problems,
   );
-  if (isProduction && !databaseUrl) {
-    problems.push("DATABASE_URL is required in production");
+  const allowMemoryStore = readBoolean(
+    "ALLOW_MEMORY_STORE",
+    env.ALLOW_MEMORY_STORE,
+    false,
+    problems,
+  );
+  if (isProduction && !databaseUrl && !allowMemoryStore) {
+    problems.push(
+      "DATABASE_URL is required in production unless ALLOW_MEMORY_STORE=1",
+    );
   }
 
   const redisUrl = readUrl("REDIS_URL", env.REDIS_URL, ["redis:", "rediss:"], problems);
@@ -322,6 +332,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       false,
       problems,
     ),
+    allowMemoryStore,
   };
 
   if (problems.length > 0) throw new ConfigError(problems);
@@ -330,6 +341,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 
 const CONFIG_ENV_KEYS = [
   "ALLOW_KNOWN_DEMO_PASSWORDS",
+  "ALLOW_MEMORY_STORE",
   "CORS_ORIGIN",
   "DATABASE_URL",
   "HOSTNAME",
