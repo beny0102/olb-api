@@ -1,32 +1,24 @@
 import { Inject, Injectable, type OnModuleDestroy, type OnModuleInit } from "@nestjs/common";
+import type {
+  HeartbeatMessage,
+  SnapshotMessage,
+  StateMessage,
+} from "@olb/contract/types/realtime";
 import { randomUUID } from "node:crypto";
 import { ReplaySubject, type Observable } from "rxjs";
 import type { GameState } from "../domain/fold.js";
 import { GAME_STREAM_BUS, type GameStreamBus, type GameStreamBusMessage } from "./game-stream.bus.js";
 
 /**
- * SSE payload. The snapshot is the contract's `snapshot` envelope; later
- * messages carry the same projection after an append. `seq` and `lastSeq` are
- * both present so a client can resume by the same cursor the log exposes.
+ * SSE payloads, typed by the contract's realtime schema. The snapshot is the
+ * contract's `snapshot` frame; later messages carry the same projection after
+ * an append. `seq` and `lastSeq` are both present so a client can resume by the
+ * same cursor the log exposes.
  */
-export interface GameStreamSnapshot {
-  type: "snapshot" | "state";
-  gameId: string;
-  seq: number;
-  lastSeq: number;
-  state: GameState;
-}
+export type GameStreamSnapshot = SnapshotMessage | StateMessage;
 
-/**
- * Keeps proxies and idle TCP paths alive without inventing a game state. The
- * viewer ignores unknown types, so this frame never changes the rendered board.
- */
-export interface GameStreamHeartbeat {
-  type: "heartbeat";
-  gameId: string;
-  seq: number;
-  lastSeq: number;
-}
+/** Keeps proxies and idle TCP paths alive without inventing a game state. */
+export type GameStreamHeartbeat = HeartbeatMessage;
 
 export type GameStreamMessage = GameStreamSnapshot | GameStreamHeartbeat;
 

@@ -1,5 +1,6 @@
 import type { INestApplication } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
+import { isRealtimeMessage, parseRealtimeMessage } from "@olb/contract";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AppModule } from "../src/app.module.js";
@@ -154,6 +155,45 @@ describe("GET /games/:id/stream", () => {
     expect(message.lastSeq).toBe(20);
     expect(message.state.status).toBe("final");
     client.close();
+  });
+
+  it("emits only frames that validate as contract realtime messages", async () => {
+    const previousHeartbeat = process.env.SSE_HEARTBEAT_MS;
+    process.env.SSE_HEARTBEAT_MS = "1000";
+    let client: SseClient | null = null;
+    try {
+      const gameId = await startedGame();
+      client = new SseClient(`${baseUrl}/games/${gameId}/stream`);
+      await client.ready;
+
+      const frames: unknown[] = [await client.next()];
+      await post(`/games/${gameId}/events`).send(pitch("S")).expect(201);
+      frames.push(await client.next());
+      frames.push(await client.next(5000));
+
+      for (const frame of frames) {
+        expect(isRealtimeMessage(frame)).toBe(true);
+        expect(() => parseRealtimeMessage(frame)).not.toThrow();
+      }
+
+      const [snapshot, state, heartbeat] = frames.map((frame) =>
+        parseRealtimeMessage(frame),
+      );
+      expect(snapshot.type).toBe("snapshot");
+      expect(state.type).toBe("state");
+      expect(heartbeat.type).toBe("heartbeat");
+      if (snapshot.type === "snapshot") {
+        expect(snapshot.state.lastSeq).toBe(snapshot.lastSeq);
+      }
+      if (state.type === "state") {
+        expect(state.state.lastSeq).toBe(state.lastSeq);
+      }
+      expect(heartbeat).toMatchObject({ gameId, seq: 0, lastSeq: 0 });
+    } finally {
+      client?.close();
+      if (previousHeartbeat === undefined) delete process.env.SSE_HEARTBEAT_MS;
+      else process.env.SSE_HEARTBEAT_MS = previousHeartbeat;
+    }
   });
 
   it("answers 404 for an unknown or invalid game before opening the stream", async () => {
