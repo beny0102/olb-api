@@ -3,7 +3,9 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolveCorsOrigins } from "../cors.js";
 
-export const DEFAULT_PORT = 3000;
+export const DEFAULT_PORT = 3001;
+export const DEFAULT_SESSION_TTL_HOURS = 24;
+export const DEFAULT_SESSION_MAX_DAYS = 7;
 export const DEFAULT_SSE_MAX_CONNECTIONS = 500;
 export const DEFAULT_SSE_MAX_PER_IP = 20;
 export const DEFAULT_SSE_HEARTBEAT_MS = 15_000;
@@ -31,6 +33,10 @@ export interface AppConfig {
   readonly isProduction: boolean;
   readonly port: number;
   readonly databaseUrl: string | null;
+  /** `false` leaves every pending migration to the operator (`npm run db:migrate`). */
+  readonly migrateOnStart: boolean;
+  readonly sessionTtlHours: number;
+  readonly sessionMaxDays: number;
   readonly pgSsl: boolean;
   readonly pgSslRejectUnauthorized: boolean;
   /** PEM contents loaded at startup; never a path. */
@@ -213,6 +219,32 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     );
   }
 
+  const migrateOnStart = readBoolean(
+    "MIGRATE_ON_START",
+    env.MIGRATE_ON_START,
+    true,
+    problems,
+  );
+  const sessionTtlHours = readInteger(
+    "SESSION_TTL_HOURS",
+    env.SESSION_TTL_HOURS,
+    DEFAULT_SESSION_TTL_HOURS,
+    1,
+    8_760,
+    problems,
+  );
+  const sessionMaxDays = readInteger(
+    "SESSION_MAX_DAYS",
+    env.SESSION_MAX_DAYS,
+    DEFAULT_SESSION_MAX_DAYS,
+    1,
+    365,
+    problems,
+  );
+  if (sessionMaxDays * 24 < sessionTtlHours) {
+    problems.push("SESSION_MAX_DAYS must be at least SESSION_TTL_HOURS / 24");
+  }
+
   const redisUrl = readUrl("REDIS_URL", env.REDIS_URL, ["redis:", "rediss:"], problems);
   const requireRedis = readBoolean("REQUIRE_REDIS", env.REQUIRE_REDIS, false, problems);
   if (requireRedis && !redisUrl) {
@@ -304,6 +336,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     isProduction,
     port,
     databaseUrl,
+    migrateOnStart,
+    sessionTtlHours,
+    sessionMaxDays,
     pgSsl,
     pgSslRejectUnauthorized,
     pgSslCa,
@@ -349,6 +384,7 @@ const CONFIG_ENV_KEYS = [
   "LOG_LEVEL",
   "METRICS_ENABLED",
   "METRICS_TOKEN",
+  "MIGRATE_ON_START",
   "NODE_ENV",
   "PG_CONNECTION_TIMEOUT_MS",
   "PGSSL",
@@ -357,6 +393,8 @@ const CONFIG_ENV_KEYS = [
   "PORT",
   "REDIS_URL",
   "REQUIRE_REDIS",
+  "SESSION_MAX_DAYS",
+  "SESSION_TTL_HOURS",
   "SETUP_TOKEN",
   "SETUP_TOKEN_FILE",
   "SSE_HEARTBEAT_MS",

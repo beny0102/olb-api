@@ -50,9 +50,12 @@ The schema is created on startup (`games`, `events`, `proposals` and the league
 catalog tables). The `games` row keeps the optional `scheduled_start` and
 `venue` columns next to the teams.
 Pending migrations are applied on startup, including additive `ALTER TABLE`
-statements, so an existing volume is upgraded in place. A volume from before the
-migration ledger existed must be recreated (`docker compose down -v`, or remove
-the container) because it has no `schema_migrations` history.
+statements, so an existing volume is upgraded in place. Set
+`MIGRATE_ON_START=false` to make startup read-only: the process then runs no
+migrations or other DDL and waits for the operator to run `npm run db:migrate`.
+A volume from before the migration ledger existed must be recreated
+(`docker compose down -v`, or remove the container) because it has no
+`schema_migrations` history.
 
 ## Deployment package
 
@@ -89,10 +92,10 @@ docker compose -f deploy/docker-compose.yml run --rm \
 | <http://localhost:3201/health> | Liveness, contract version and storage kind |
 | <http://localhost:3200/score> | Offline-first scorer, served by the web app |
 
-The API applies pending migrations on startup; `seed-league` only inserts
-missing rows, so a second run never resets a password, a public-name consent or
-another edited value. Seeding is opt-in and needs the password variables listed
-under [Seeds](#seeds); there are no built-in demo credentials.
+The API applies pending migrations on startup by default; `seed-league` only
+inserts missing rows, so a second run never resets a password, a public-name
+consent or another edited value. Seeding is opt-in and needs the password
+variables listed under [Seeds](#seeds); there are no built-in demo credentials.
 
 ### Multi-replica (optional)
 
@@ -163,8 +166,11 @@ re-reads configuration.
 | Variable | Default | Production |
 | --- | --- | --- |
 | `NODE_ENV` | `development` | Set to `production` |
-| `PORT` | `3000` | Optional; the image sets `3001` |
+| `PORT` | `3001` | Optional; API listener port |
 | `DATABASE_URL` | memory store | **Required** unless `ALLOW_MEMORY_STORE=1` |
+| `MIGRATE_ON_START` | `true` | `false` leaves migrations to the operator; startup runs no DDL and `/health/ready` stays `503` until the ledger matches this build |
+| `SESSION_TTL_HOURS` | `24` | Sliding session lifetime after the last authenticated request |
+| `SESSION_MAX_DAYS` | `7` | Absolute session lifetime from creation; must cover `SESSION_TTL_HOURS` |
 | `ALLOW_MEMORY_STORE` | `false` | Explicit opt-in for the in-memory store; destructive |
 | `PGSSL` | `false` | Optional; `true` enables TLS and verifies the server certificate |
 | `PGSSL_REJECT_UNAUTHORIZED` | `true` | `false` disables verification; throwaway environments only |
@@ -221,11 +227,13 @@ curl -fsS -H "Authorization: Bearer $METRICS_TOKEN" \
 ```
 
 Liveness is `GET /health/live` (the process answered). Readiness is
-`GET /health/ready` and checks the event store, the migration ledger and, when
-Redis is configured, both the publisher and the subscriber. `GET /health`
-keeps its existing payload but uses the same readiness status code, so the
-Docker and compose healthchecks (`wget /health`) fail a replica that cannot
-read its own log or reach Redis.
+`GET /health/ready` and checks the event store, that every known migration is
+applied with the expected checksum, and, when Redis is configured, both the
+publisher and the subscriber. A `503` includes a `reason` suitable for an
+operator, such as `migrations not applied: … (run npm run db:migrate)` or
+`migration checksum mismatch: …`. `GET /health` keeps its existing payload but
+uses the same readiness status code, so the Docker and compose healthchecks
+(`wget /health`) fail a replica that cannot read its own log or reach Redis.
 
 League list and standings reads load every game log and every stored summary
 in two batched queries instead of one or two queries per game. The project
@@ -367,17 +375,22 @@ dropping the scratch database.
 
 ### Migrations
 
-The API applies pending migrations at startup and `npm run db:migrate`
-(`node dist/scripts/migrate.js`) does the same from a release. A failed
-migration rolls back its DDL and leaves no ledger row, so it can be fixed and
-retried. `schema_migrations` stores a SHA-256 checksum of each applied
-migration; startup fails with the version name if the SQL file changed after it
-was applied. The `005*` and `006` migrations were edited in place while this
-branch was unreleased; once the branch is merged, every applied migration is
-frozen and changes require a new version. Add a new `005x_*` or later migration
-instead of editing a shipped one. The migration lock has a 10 second
-`lock_timeout`, so a stuck DDL statement fails loudly instead of hanging a
-replica boot.
+The API applies pending migrations at startup by default. Set
+`MIGRATE_ON_START=false` to split that privilege away from the runtime role:
+startup then runs no migrations or any other DDL, logs that migrations are
+expected from the operator, and `/health/ready` stays `503` with a reason until
+every migration in this build is present with its expected checksum. The
+explicit path is `npm run db:migrate` (`node dist/scripts/migrate.js`), run with
+the schema-owner role before the API replica becomes ready. A failed migration
+rolls back its DDL and leaves no ledger row, so it can be fixed and retried.
+`schema_migrations` stores a SHA-256 checksum of each applied migration;
+`db:migrate` fails with the version name if the SQL file changed after it was
+applied, and readiness reports the same mismatch when startup is not migrating.
+The `005*` and `006` migrations were edited in place while this branch was
+unreleased; once the branch is merged, every applied migration is frozen and
+changes require a new version. Add a new `005x_*` or later migration instead of
+editing a shipped one. The migration lock has a 10 second `lock_timeout`, so a
+stuck DDL statement fails loudly instead of hanging a replica boot.
 
 `games.seq` stays a stored high-water mark rather than a value recomputed on
 every read: `lastSeq` is part of the game response and the append path already
@@ -593,7 +606,7 @@ domain code gets the generic code for its status (`bad_request`, `unauthorized`,
 | --- | --- | --- |
 | GET | `/health` | Readiness status, contract version, active storage (compose healthcheck) |
 | GET | `/health/live` | Process liveness, always `200` when the API answers |
-| GET | `/health/ready` | Database, migrations and configured realtime dependencies |
+| GET | `/health/ready` | Database reachability, every migration with its checksum, and configured realtime dependencies; `503` with a `reason` when not ready |
 | GET | `/metrics` | Prometheus text when `METRICS_ENABLED=1`; optional token |
 | GET | `/admin/audit-log?limit=&offset=` | Newest audit rows for the caller's organizations |
 | POST | `/games` | Schedule a game (`scheduled`, no event appended) |
@@ -636,8 +649,8 @@ body is capped at 64 KiB and answers `413` above that.
 
 The catalog is stored in Postgres next to the event log: organizations, seasons,
 competitions (leagues or divisions), teams, team seasons, players, roster entries
-and games. With `DATABASE_URL` set, the API runs the migrations on startup;
-without it the in-memory store is seeded on demand.
+and games. With `DATABASE_URL` set, the API runs the migrations on startup by
+default; without it the in-memory store is seeded on demand.
 
 ### Postgres TLS
 
@@ -656,7 +669,7 @@ loopback; TLS on the public proxy does not protect the API-to-Postgres hop. In
 
 ```bash
 export DATABASE_URL=postgres://postgres:olb@localhost:5432/olb
-npm run db:migrate     # apply pending migrations (also runs on API startup)
+npm run db:migrate     # apply pending migrations (startup does this when MIGRATE_ON_START=true)
 export SEED_ADMIN_PASSWORD=... SEED_NORTE_PASSWORD=... \
   SEED_TIBURONES_PASSWORD=... SEED_VERIFIER_PASSWORD=...
 npm run seed:league    # create missing Liga Metropolitana rows
@@ -742,8 +755,13 @@ and the redaction applies to members too. Field paths keep the API's existing
 ## Authentication and scopes
 
 Authentication is a Bearer token issued by `POST /auth/login` and kept as a
-SHA-256 hash in the `sessions` table. A session lasts seven days; logout revokes
-it. Email is matched case-insensitively. Passwords are stored with `scrypt`
+SHA-256 hash in the `sessions` table. A session expires 24 hours after the last
+authenticated request: each request slides the expiry forward, with the database
+write throttled to at most once every 15 minutes per session. No session can
+outlive `SESSION_MAX_DAYS` (default seven days) from its creation, even under
+continuous activity; `SESSION_TTL_HOURS` changes the sliding window. Logout
+revokes the session immediately, and expired or revoked tokens answer `401`.
+Email is matched case-insensitively. Passwords are stored with `scrypt`
 using the OWASP cost (`N=131072, r=8, p=1`, about 0.3 s per verification) in a
 self-describing form, `scrypt$N=...,r=...,p=...$<saltHex>$<hashHex>`, never in
 clear text. A row written in the old three-part form still verifies and is
@@ -762,7 +780,7 @@ any request carrying an `Authorization` header, send
 `X-Powered-By` is disabled.
 
 ```bash
-curl -X POST http://localhost:3000/auth/login \
+curl -X POST http://localhost:3001/auth/login \
   -H 'content-type: application/json' \
   -d "{\"email\":\"admin@liga-metropolitana.olb\",\"password\":\"$SEED_ADMIN_PASSWORD\"}"
 ```
@@ -770,8 +788,8 @@ curl -X POST http://localhost:3000/auth/login \
 Use the returned `token` on guarded endpoints:
 
 ```bash
-curl http://localhost:3000/auth/me -H "Authorization: Bearer $TOKEN"
-curl -X POST http://localhost:3000/auth/logout -H "Authorization: Bearer $TOKEN"
+curl http://localhost:3001/auth/me -H "Authorization: Bearer $TOKEN"
+curl -X POST http://localhost:3001/auth/logout -H "Authorization: Bearer $TOKEN"
 ```
 
 `POST /auth/logout` is idempotent: repeating it with the same token still
@@ -782,8 +800,9 @@ caller may create games, resolved from every scoring role whatever its scope
 (organization, competition or team season), deduplicated and sorted by name.
 This is the same list `POST /games` uses to require `organizationId` when the
 caller has scoring roles in more than one organization. Verifiers and viewers
-get an empty list. The rest of the response (`user` and `memberships`) keeps its
-shape.
+get an empty list. The response also includes `expiresAt`, the current sliding
+expiry, so a client can refresh before the session dies. The rest of the
+response (`user` and `memberships`) keeps its shape.
 
 ```json
 {
@@ -964,7 +983,7 @@ row with `lastSeq = -1` and appends no events. The event log remains the only
 source of truth for a `full` game's state and score.
 
 ```bash
-curl -X POST http://localhost:3000/admin/games \
+curl -X POST http://localhost:3001/admin/games \
   -H "Authorization: Bearer $TOKEN" \
   -H 'content-type: application/json' \
   -d '{
@@ -1105,7 +1124,7 @@ authenticate as an organization member; `seed:full` already logs in with
 Appending a pitch:
 
 ```bash
-curl -X POST http://localhost:3000/games/$GAME/events \
+curl -X POST http://localhost:3001/games/$GAME/events \
   -H "Authorization: Bearer $TOKEN" \
   -H 'content-type: application/json' \
   -d '{
@@ -1167,7 +1186,7 @@ shape as the original and set `revisionOf` to the id of the event being
 corrected:
 
 ```bash
-curl -X POST http://localhost:3000/games/$GAME/events \
+curl -X POST http://localhost:3001/games/$GAME/events \
   -H 'content-type: application/json' \
   -d '{
     "id": "0192f3b2-0000-7000-8000-000000000001",
@@ -1237,7 +1256,7 @@ game data. A proposal lives in its own `proposals` table, never in
 `GameState` and never in the event log:
 
 ```bash
-curl -X POST http://localhost:3000/games/$GAME/proposals \
+curl -X POST http://localhost:3001/games/$GAME/proposals \
   -H "Authorization: Bearer $TOKEN" \
   -H 'content-type: application/json' \
   -d '{

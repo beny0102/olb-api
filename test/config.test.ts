@@ -21,6 +21,9 @@ describe("startup configuration", () => {
       isProduction: false,
       port: DEFAULT_PORT,
       databaseUrl: null,
+      migrateOnStart: true,
+      sessionTtlHours: 24,
+      sessionMaxDays: 7,
       pgSsl: false,
       redisUrl: null,
       requireRedis: false,
@@ -44,6 +47,9 @@ describe("startup configuration", () => {
       REQUIRE_REDIS: "1",
       PGSSL: "true",
       PORT: "3001",
+      MIGRATE_ON_START: "false",
+      SESSION_TTL_HOURS: "36",
+      SESSION_MAX_DAYS: "10",
       CORS_ORIGIN: "https://olb.example, https://admin.example",
       TRUST_PROXY: "2",
       SSE_MAX_CONNECTIONS: "40",
@@ -60,6 +66,9 @@ describe("startup configuration", () => {
     expect(config).toMatchObject({
       isProduction: true,
       port: 3001,
+      migrateOnStart: false,
+      sessionTtlHours: 36,
+      sessionMaxDays: 10,
       requireRedis: true,
       pgSsl: true,
       trustProxyHops: 2,
@@ -119,6 +128,17 @@ describe("startup configuration", () => {
   it("parses the Postgres connection timeout", () => {
     expect(loadConfig({ PG_CONNECTION_TIMEOUT_MS: "750" }).pgConnectionTimeoutMs).toBe(750);
     expect(() => loadConfig({ PG_CONNECTION_TIMEOUT_MS: "50" })).toThrow(ConfigError);
+  });
+
+  it("defaults the API port to 3001", () => {
+    expect(DEFAULT_PORT).toBe(3001);
+    expect(loadConfig({}).port).toBe(3001);
+  });
+
+  it("rejects a session maximum below the sliding TTL", () => {
+    expect(() =>
+      loadConfig({ SESSION_TTL_HOURS: "48", SESSION_MAX_DAYS: "1" }),
+    ).toThrow(ConfigError);
   });
 
   it("reports every invalid value at once without echoing secrets", () => {
