@@ -247,8 +247,12 @@ export interface LeagueStore {
   /** All players of the organization, ordered by last name then first name. */
   listPlayersByOrganization(organizationId: string): Promise<PlayerRecord[]>;
   getActiveNameConsent(playerId: string): Promise<PlayerConsentRecord | null>;
+  /** Every consent record of a player, active or revoked, newest first. */
+  listNameConsents(playerId: string): Promise<PlayerConsentRecord[]>;
   createNameConsent(input: PlayerConsentInput): Promise<PlayerConsentRecord>;
   revokeNameConsents(playerId: string, revokedAt: string): Promise<number>;
+  /** Clears guardian PII on revoked consents; returns the number of rows. */
+  clearGuardianData(playerId: string): Promise<number>;
   findPlayerByName(
     organizationId: string,
     firstName: string,

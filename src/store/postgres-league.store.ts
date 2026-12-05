@@ -917,6 +917,30 @@ export class PostgresLeagueStore implements LeagueStore {
     return rows[0] ? toPlayerConsent(rows[0]) : null;
   }
 
+  async listNameConsents(playerId: string): Promise<PlayerConsentRecord[]> {
+    const { rows } = await this.pool.query<PlayerConsentRow>(
+      `SELECT id, player_id, scope, guardian_name, relationship,
+              granted_at, revoked_at, recorded_by
+         FROM player_consents
+        WHERE player_id = $1
+        ORDER BY granted_at DESC, id DESC`,
+      [playerId],
+    );
+    return rows.map(toPlayerConsent);
+  }
+
+  async clearGuardianData(playerId: string): Promise<number> {
+    const { rowCount } = await this.pool.query(
+      `UPDATE player_consents
+          SET guardian_name = '', relationship = NULL
+        WHERE player_id = $1
+          AND revoked_at IS NOT NULL
+          AND (guardian_name <> '' OR relationship IS NOT NULL)`,
+      [playerId],
+    );
+    return rowCount ?? 0;
+  }
+
   async createNameConsent(input: PlayerConsentInput): Promise<PlayerConsentRecord> {
     const client = await this.pool.connect();
     try {
