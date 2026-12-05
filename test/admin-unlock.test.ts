@@ -3,6 +3,7 @@ import { Test } from "@nestjs/testing";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AppModule } from "../src/app.module.js";
+import { AuditLog } from "../src/audit/audit-log.service.js";
 import {
   LOGIN_RATE_LIMITER,
   LoginRateLimiter,
@@ -103,6 +104,17 @@ describe("admin account unlock", () => {
     await unlock(adminToken)
       .expect(200)
       .expect({ unlocked: true, userId });
+
+    const audit = await app
+      .get(AuditLog)
+      .list([SEED_ORGANIZATION_ID], 10, 0);
+    expect(audit).toContainEqual(
+      expect.objectContaining({
+        action: "user.unlock",
+        targetType: "user",
+        targetId: userId,
+      }),
+    );
 
     const loggedIn = await request(app.getHttpServer())
       .post("/auth/login")

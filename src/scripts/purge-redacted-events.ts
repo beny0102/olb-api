@@ -1,6 +1,8 @@
 import { pathToFileURL } from "node:url";
 import type pg from "pg";
 import type { StoredEvent } from "@olb/contract/domain";
+import { AuditLog } from "../audit/audit-log.service.js";
+import { PostgresAuditStore } from "../audit/audit.store.js";
 import { redactEventFields } from "../privacy/free-text.js";
 import { createPool } from "../store/pg.js";
 
@@ -116,6 +118,21 @@ export async function purgeRedactedEvents(
     return { ...summary, eventsUpdated: options.dryRun ? updates.length : 0 };
   }
 
+  const updatedByGame = new Map<string, number>();
+  for (const update of updates) {
+    updatedByGame.set(update.gameId, (updatedByGame.get(update.gameId) ?? 0) + 1);
+  }
+  const { rows: organizationRows } = await pool.query<{
+    id: string;
+    organization_id: string | null;
+  }>(
+    `SELECT id, organization_id FROM games WHERE id = ANY($1::uuid[])`,
+    [[...updatedByGame.keys()]],
+  );
+  const organizationByGame = new Map(
+    organizationRows.map((row) => [row.id, row.organization_id]),
+  );
+
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -131,6 +148,18 @@ export async function purgeRedactedEvents(
         );
       }
       summary.eventsUpdated += 1;
+    }
+
+    const audit = new AuditLog(new PostgresAuditStore(client));
+    for (const [gameId, eventCount] of updatedByGame) {
+      await audit.record({
+        actorUserId: null,
+        organizationId: organizationByGame.get(gameId) ?? null,
+        action: "event.purge",
+        targetType: "game",
+        targetId: gameId,
+        metadata: { events: eventCount },
+      });
     }
     await client.query("COMMIT");
     return summary;

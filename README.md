@@ -162,7 +162,9 @@ re-reads configuration.
 | `NODE_ENV` | `development` | Set to `production` |
 | `PORT` | `3000` | Optional; the image sets `3001` |
 | `DATABASE_URL` | memory store | **Required** |
-| `PGSSL` | `false` | Optional; `true` disables certificate verification |
+| `PGSSL` | `false` | Optional; `true` enables TLS and verifies the server certificate |
+| `PGSSL_REJECT_UNAUTHORIZED` | `true` | `false` disables verification; throwaway environments only |
+| `PGSSL_CA` | unset | Optional PEM CA bundle for a private Postgres certificate |
 | `REDIS_URL` | memory bus | Optional |
 | `REQUIRE_REDIS` | `false` | Required when Redis is mandatory |
 | `CORS_ORIGIN` | localhost dev origins | **Required**, comma-separated, no `*` |
@@ -235,8 +237,9 @@ outside this phase. Measure the current shape with
 ## Audit log
 
 `006_audit_log` stores one row per sensitive operation: `consent.grant`,
-`consent.revoke`, `event.redact`, `export.identified`, `guardian.erase`,
-`player.delete`, `player.force_delete` and `user.unlock`. Rows carry the actor,
+`consent.revoke`, `event.purge`, `event.redact`, `export.identified`,
+`guardian.erase`, `player.delete`, `player.force_delete` and `user.unlock`.
+Rows carry the actor,
 the owning organization, the action, a target and a small JSON metadata object;
 names, emails, guardian details, free text and reasons are never copied into
 metadata. Deleting a player does not delete the audit history.
@@ -382,6 +385,7 @@ if the build expects it.
 | `005c_session_expiry` | `sessions(expires_at)` index. | `DROP INDEX sessions_expires_at;` |
 | `005d_membership_cleanup` | Removes polymorphic memberships when their scope row is deleted. | `DROP TRIGGER organizations_memberships_cleanup ON organizations; DROP TRIGGER competitions_memberships_cleanup ON competitions; DROP TRIGGER team_seasons_memberships_cleanup ON team_seasons; DROP FUNCTION olb_delete_scope_memberships();` |
 | `005e_game_seq` | Derives `games.seq` from inserted events and rejects decreases. | `DROP TRIGGER games_seq_monotonic ON games; DROP FUNCTION olb_guard_game_seq(); DROP TRIGGER events_sync_game_seq ON events; DROP FUNCTION olb_sync_game_seq();` |
+| `006_audit_log` | `audit_log` table and organization/time indexes. | `DROP TABLE audit_log;` |
 
 ### Event purges
 
@@ -398,8 +402,10 @@ DATABASE_URL=... npm run events:purge-redacted -- --game <game-id> --confirm
 The script rewrites only the fields listed in `event_redactions`, inside one
 transaction with `SET LOCAL olb.event_purge = 'on'` so the append-only trigger
 allows the controlled update. It refuses to write without `--confirm`; the dry
-run prints how many events would change and writes nothing. Scores and stats
-do not change because the fold never reads free text.
+run prints how many events would change and writes nothing. Each purged game
+also gets an `event.purge` row in `audit_log` with the event count and no field
+values or free text. Scores and stats do not change because the fold never
+reads free text.
 
 Run it when a legal erasure request must remove the stored value, not merely
 hide it. Backups are immutable copies: the original remains in every dump until

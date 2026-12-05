@@ -8,6 +8,7 @@ import {
   Optional,
 } from "@nestjs/common";
 import type pg from "pg";
+import { AuditLog } from "../audit/audit-log.service.js";
 import {
   AUTH_STORE,
   DuplicateAuthRecordError,
@@ -89,6 +90,7 @@ export class UsersService {
     @Inject(MembershipScopeService) private readonly scopes: MembershipScopeService,
     @Inject(LOGIN_RATE_LIMITER)
     private readonly loginLimiter: LoginRateLimiterContract,
+    @Inject(AuditLog) private readonly audit: AuditLog,
     @Optional() @Inject(PG_POOL) private readonly pool: pg.Pool | null = null,
   ) {}
 
@@ -241,6 +243,14 @@ export class UsersService {
     const organizationId = this.callerOrganization(auth);
     const user = await this.requireManagedUser(organizationId, id);
     await this.loginLimiter.clearAccountLock(user.email);
+    await this.audit.record({
+      actorUserId: auth.user.id,
+      organizationId,
+      action: "user.unlock",
+      targetType: "user",
+      targetId: user.id,
+      metadata: { userId: user.id },
+    });
     return { unlocked: true, userId: user.id };
   }
 

@@ -1,5 +1,5 @@
-import type pg from "pg";
 import { uuidv7 } from "../domain/uuid7.js";
+import type { Queryable } from "../store/queryable.js";
 
 export const AUDIT_STORE = Symbol("AUDIT_STORE");
 
@@ -10,6 +10,7 @@ export const AUDIT_STORE = Symbol("AUDIT_STORE");
 export const AUDIT_ACTIONS = [
   "consent.grant",
   "consent.revoke",
+  "event.purge",
   "event.redact",
   "export.identified",
   "guardian.erase",
@@ -73,10 +74,10 @@ export class MemoryAuditStore implements AuditLogStore {
 }
 
 export class PostgresAuditStore implements AuditLogStore {
-  constructor(private readonly pool: pg.Pool) {}
+  constructor(private readonly db: Queryable) {}
 
   async append(entry: AuditEntryRecord): Promise<void> {
-    await this.pool.query(
+    await this.db.query(
       `INSERT INTO audit_log
          (id, occurred_at, actor_user_id, organization_id, action, target_type, target_id, metadata)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)`,
@@ -99,7 +100,7 @@ export class PostgresAuditStore implements AuditLogStore {
     offset: number,
   ): Promise<AuditEntryRecord[]> {
     if (organizationIds.length === 0) return [];
-    const { rows } = await this.pool.query<{
+    const { rows } = await this.db.query<{
       id: string;
       occurred_at: Date | string;
       actor_user_id: string | null;

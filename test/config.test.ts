@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   ConfigError,
@@ -116,6 +119,30 @@ describe("startup configuration", () => {
       expect(problems).toContain("LOG_LEVEL");
       expect(problems).not.toContain("supersecret");
     }
+  });
+
+  it("owns the Postgres TLS settings and reads the CA once", () => {
+    const dir = mkdtempSync(join(tmpdir(), "olb-config-"));
+    try {
+      const ca = join(dir, "ca.pem");
+      writeFileSync(ca, "-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----\n");
+
+      const config = loadConfig({
+        PGSSL: "true",
+        PGSSL_REJECT_UNAUTHORIZED: "false",
+        PGSSL_CA: ca,
+      });
+      expect(config.pgSsl).toBe(true);
+      expect(config.pgSslRejectUnauthorized).toBe(false);
+      expect(config.pgSslCa).toContain("BEGIN CERTIFICATE");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    expect(loadConfig({}).pgSslRejectUnauthorized).toBe(true);
+    expect(() => loadConfig({ PGSSL_CA: "/definitely/missing/ca.pem" })).toThrow(
+      /PGSSL_CA could not be read/,
+    );
   });
 
   it("accepts the documented TRUST_PROXY spellings and rejects unsafe values", () => {

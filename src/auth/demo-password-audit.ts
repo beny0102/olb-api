@@ -1,4 +1,11 @@
-import { Inject, Injectable, Logger, type OnApplicationBootstrap } from "@nestjs/common";
+import {
+  Inject,
+  Injectable,
+  Logger,
+  Optional,
+  type OnApplicationBootstrap,
+} from "@nestjs/common";
+import { APP_CONFIG, type AppConfig } from "../config/config.js";
 import { SEED_AUTH_EMAILS } from "./auth-seed.js";
 import { AUTH_STORE, type AuthStore } from "./auth.store.js";
 import { verifyPassword } from "./passwords.js";
@@ -46,12 +53,29 @@ export function demoPasswordStartupDecision(
 export class DemoPasswordAuditService implements OnApplicationBootstrap {
   private readonly logger = new Logger(DemoPasswordAuditService.name);
 
-  constructor(@Inject(AUTH_STORE) private readonly store: AuthStore) {}
+  constructor(
+    @Inject(AUTH_STORE) private readonly store: AuthStore,
+    @Optional() @Inject(APP_CONFIG) private readonly config: AppConfig | null = null,
+  ) {}
 
   async onApplicationBootstrap(): Promise<void> {
-    await this.audit();
+    if (this.config === null) {
+      await this.audit();
+      return;
+    }
+    if (this.config.nodeEnv === "test") return;
+
+    const accounts = await findKnownDemoPasswordAccounts(this.store);
+    if (accounts.length === 0) return;
+    this.report(
+      accounts,
+      this.config.isProduction && !this.config.allowKnownDemoPasswords
+        ? "refuse"
+        : "warn",
+    );
   }
 
+  /** Env-based entry point kept for unit tests and CLI-style callers. */
   async audit(env: NodeJS.ProcessEnv = process.env): Promise<void> {
     if (env.NODE_ENV === "test") return;
     // Vitest does not set NODE_ENV; skip the boot warning in its app fixtures
@@ -61,7 +85,13 @@ export class DemoPasswordAuditService implements OnApplicationBootstrap {
     const accounts = await findKnownDemoPasswordAccounts(this.store);
     const decision = demoPasswordStartupDecision(accounts, env);
     if (decision === "ok") return;
+    this.report(accounts, decision);
+  }
 
+  private report(
+    accounts: readonly string[],
+    decision: Exclude<DemoPasswordDecision, "ok">,
+  ): void {
     const message =
       `known demo passwords are active for ${accounts.join(", ")}; ` +
       "change them before serving this database";

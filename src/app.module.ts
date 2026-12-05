@@ -154,7 +154,13 @@ import { RequestLoggingInterceptor } from "./observability/request-logging.inter
     TransferService,
     {
       provide: SETUP_TOKEN_STATE,
-      useFactory: (): SetupTokenState => loadSetupTokenState(),
+      inject: [APP_CONFIG],
+      useFactory: (config: AppConfig): SetupTokenState =>
+        loadSetupTokenState({
+          NODE_ENV: config.nodeEnv,
+          SETUP_TOKEN: config.setupToken ?? undefined,
+          SETUP_TOKEN_FILE: config.setupTokenFile ?? undefined,
+        }),
     },
     {
       provide: PG_POOL,

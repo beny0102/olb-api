@@ -429,8 +429,27 @@ describe.skipIf(!databaseUrl)("phase 4A data integrity (postgres)", () => {
     });
     expect(after.rows[0]?.body.actor.id).toBe("[redacted]");
 
+    const audit = await pool.query<{
+      action: string;
+      target_id: string;
+      metadata: Record<string, unknown>;
+    }>(
+      `SELECT action, target_id, metadata FROM audit_log WHERE action = 'event.purge'`,
+    );
+    expect(audit.rows).toHaveLength(1);
+    expect(audit.rows[0]).toMatchObject({
+      action: "event.purge",
+      target_id: gameId,
+      metadata: { events: 1 },
+    });
+    expect(JSON.stringify(audit.rows[0])).not.toContain("texto privado");
+
     const again = await purgeRedactedEvents(pool, { dryRun: false, confirm: true, gameId });
     expect(again.eventsUpdated).toBe(0);
+    const auditAgain = await pool.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM audit_log WHERE action = 'event.purge'`,
+    );
+    expect(auditAgain.rows[0]?.count).toBe(1);
   });
 
   it("stores a migration checksum and fails when an applied migration changes", async () => {
