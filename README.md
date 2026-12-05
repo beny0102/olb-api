@@ -54,75 +54,93 @@ statements, so an existing volume is upgraded in place. A volume from before the
 migration ledger existed must be recreated (`docker compose down -v`, or remove
 the container) because it has no `schema_migrations` history.
 
-## Deployment package
+## Deploy
 
-`deploy/` runs the whole stack with Docker Compose against the Postgres event
-store. The build context is the workspace root, because `@olb/contract` is a
-`file:../olb-contract` dependency. The package publishes alternate ports so it
-can run beside the manual `:3000/:3001` deployment without touching it:
-web `3200`, API `3201` and Postgres `55451` (all localhost). The scorer is part
-of the web app at `/score`; this package does not start the retired standalone
-scorer. The production path is `deploy/up.sh`, which runs the same two processes.
+`deploy/` is the canonical deployment. Two packages share the API and web
+images, the database schema and the scripts in this directory:
+
+| Package | Compose file | Shape |
+| --- | --- | --- |
+| basic | `deploy/docker-compose.yml` | Postgres, one-shot migration, API, web. The Caddy gateway is an optional `gateway` profile. |
+| scaled | `deploy/docker-compose.scaled.yml` | Postgres, password-protected Redis, one-shot migration, N API replicas, web and the Caddy gateway. |
+
+Both packages build from the workspace root, because `@olb/contract` is a
+`file:../olb-contract` dependency. Postgres, Redis, the API and the web have no
+host port: only the gateway (when enabled) and, in the basic package, the
+loopback web/API ports are published. The scorer is part of the web app at
+`/score`; the retired standalone scorer is not started.
+
+### Secrets
+
+Never copy the example files into `.env`: generate it. `deploy/init-env.sh`
+writes a mode-600, gitignored `deploy/.env` with independent random values for
+the Postgres superuser, the owner role, the runtime role, `SETUP_TOKEN` and, in
+the scaled package, Redis. Re-running it keeps every non-empty value already in
+the file, so it is safe after an edit or a partial setup.
 
 ```bash
-cp deploy/.env.example deploy/.env
+./deploy/init-env.sh                    # basic, direct HTTP on loopback
+./deploy/init-env.sh --profile scaled   # scaled, HTTPS gateway
+./deploy/init-env.sh --profile basic --gateway
+```
 
-# Build and start Postgres, API and web.
+The compose files read every secret with `${VAR:?…}`: a missing or empty value
+stops the stack instead of falling back to a weak default. The runtime password
+is not printed by any script.
+
+### Basic package
+
+```bash
+./deploy/init-env.sh
 docker compose -f deploy/docker-compose.yml up -d --build
 
-# Opt-in seed. Pass the four SEED_*_PASSWORD values from the host env; the
-# script refuses to run without them.
-docker compose -f deploy/docker-compose.yml run --rm \
-  -e SEED_ADMIN_PASSWORD -e SEED_NORTE_PASSWORD \
-  -e SEED_TIBURONES_PASSWORD -e SEED_VERIFIER_PASSWORD api \
-  node dist/scripts/seed-league.js
-
-# Optional: append the reproducible nine-inning game through the public API.
-docker compose -f deploy/docker-compose.yml run --rm \
-  -e API_URL=http://api:3001 api node dist/scripts/seed-demo.js
+curl -fsS http://127.0.0.1:3201/health/ready
 ```
 
-| URL | What it is |
-| --- | --- |
-| <http://localhost:3200> | League portal |
-| <http://localhost:3200/stats> | Standings and season leaders |
-| <http://localhost:3201/health> | Liveness, contract version and storage kind |
-| <http://localhost:3200/score> | Offline-first scorer, served by the web app |
-
-The API applies pending migrations on startup; `seed-league` only inserts
-missing rows, so a second run never resets a password, a public-name consent or
-another edited value. Seeding is opt-in and needs the password variables listed
-under [Seeds](#seeds); there are no built-in demo credentials.
-
-### Multi-replica (optional)
-
-`deploy/docker-compose.scaled.yml` adds Redis and a Caddy gateway and runs two
-API replicas. It is separate from the `basic` package: the default deployment
-still needs no Redis. The gateway is the only published port; `olb-api` strips
-the `/api` prefix before proxying, so the public API stays at
-`<PUBLIC_ORIGIN>/api/...`.
+The API listens on loopback `3201` and the web on `3200`; Postgres publishes
+nothing. To use psql from the host, add the opt-in loopback overlay instead of
+publishing the port permanently:
 
 ```bash
-cp deploy/.env.scaled.example deploy/.env
-
-# Set PUBLIC_ORIGIN to the address users actually open, then:
-docker compose -f deploy/docker-compose.scaled.yml up -d --build --scale api=2
-
-# Optional seed, after both replicas are healthy (export SEED_*_PASSWORD first):
-docker compose -f deploy/docker-compose.scaled.yml exec --index 1 \
-  -e SEED_ADMIN_PASSWORD -e SEED_NORTE_PASSWORD \
-  -e SEED_TIBURONES_PASSWORD -e SEED_VERIFIER_PASSWORD api \
-  node dist/scripts/seed-league.js
-docker compose -f deploy/docker-compose.scaled.yml exec --index 1 \
-  -e API_URL=http://127.0.0.1:3001 -e SEED_ADMIN_PASSWORD api \
-  node dist/scripts/seed-full-game.js
+docker compose -f deploy/docker-compose.yml \
+  -f deploy/docker-compose.basic.db-port.yml up -d
+psql "postgres://olb_owner:PASSWORD@127.0.0.1:55451/olb"
 ```
 
-`PUBLIC_ORIGIN` is used by CORS and baked into the web bundle at build time; set
-it before `up` and rebuild the web image if it changes. `REQUIRE_REDIS=1` makes
-startup and login fail closed when Redis is missing or unreachable. If Redis
-goes down at runtime, live SSE degrades to the viewer's polling fallback; game
-data already in Postgres is unaffected. The API health endpoint reports
+Seeding uses the owner role, because `seed-league` also runs migrations:
+
+```bash
+SEED_ADMIN_PASSWORD=... SEED_NORTE_PASSWORD=... \
+SEED_TIBURONES_PASSWORD=... SEED_VERIFIER_PASSWORD=... \
+  ./deploy/seed.sh league
+./deploy/seed.sh full      # the reproducible game, through the API
+```
+
+`seed.sh` reads the compose package from `.env`; it works for both packages.
+The seeds only insert missing rows, so a second run never resets a password, a
+public-name consent or another edited value. There are no built-in demo
+credentials.
+
+### Scaled package
+
+```bash
+./deploy/init-env.sh --profile scaled
+docker compose -f deploy/docker-compose.scaled.yml up -d --build --scale api=2
+
+# The gateway uses Caddy's local CA until PUBLIC_HOST is a public domain.
+docker compose -f deploy/docker-compose.scaled.yml cp \
+  gateway:/data/caddy/pki/authorities/local/root.crt deploy/caddy-root.crt
+curl --cacert deploy/caddy-root.crt https://localhost:9443/api/health/ready
+```
+
+The gateway is the only published port (loopback by default). `olb-api` strips
+the `/api` prefix before proxying, so the public API is
+`<PUBLIC_ORIGIN>/api/...`. `PUBLIC_ORIGIN` is used by CORS and
+`NEXT_PUBLIC_API_URL` is baked into the web bundle at build time; change both
+in `.env` and rebuild the web image when the address changes. `REQUIRE_REDIS=1`
+makes startup and login fail closed when Redis is missing or unreachable. If
+Redis goes down at runtime, live SSE degrades to the viewer's polling fallback;
+game data already in Postgres is unaffected. The health endpoint reports
 `realtime.mode`, `realtime.connected` and `realtime.sse`
 (`active`/`max`/`maxPerIp`).
 
@@ -153,6 +171,345 @@ measured p95 44.6 ms across 10,500 frames, then 500 heartbeats in a 20-second
 idle soak with no stream errors. See
 [the SSE load report](https://github.com/beny0102/olb/blob/main/docs/sse-load-2026-11-23.md).
 
+### TLS
+
+The gateway serves HTTPS and redirects plain HTTP. It has two configurations,
+selected with `CADDYFILE`:
+
+- `deploy/Caddyfile.internal` (default) issues a certificate from Caddy's local
+  CA for `localhost`, a LAN name or a tailnet name. Trust the CA once per client:
+  the root certificate is at
+  `gateway:/data/caddy/pki/authorities/local/root.crt`. Export it with
+  `docker compose ... cp gateway:/data/caddy/pki/authorities/local/root.crt deploy/caddy-root.crt`
+  and pass `--cacert deploy/caddy-root.crt` to curl, or import it into the
+  browser/OS trust store.
+- `deploy/Caddyfile` obtains and renews an automatic certificate when
+  `PUBLIC_HOST` is a public domain that resolves to the host and ports 80/443
+  are reachable. Set `CADDYFILE=./Caddyfile`, `GATEWAY_HTTPS_PORT=443`,
+  `GATEWAY_HTTP_PORT=80`, `GATEWAY_BIND=0.0.0.0`, and make
+  `PUBLIC_ORIGIN`/`CORS_ORIGIN`/`NEXT_PUBLIC_API_URL` use the public origin.
+
+Both configurations send HSTS only on HTTPS responses (`Strict-Transport-Security`
+with a one-year max-age) and never buffer SSE (`flush_interval -1`). The
+gateway's local CA is not a public certificate: a browser that has not trusted
+it shows a warning even though the transport is encrypted.
+
+The basic package keeps direct loopback HTTP as its default and adds the gateway
+under the `gateway` profile. To use it, generate the file with `--gateway`, or
+edit these values in an existing `deploy/.env` and rebuild the web image:
+
+```dotenv
+PUBLIC_ORIGIN=https://localhost:9443
+CORS_ORIGIN=https://localhost:9443
+NEXT_PUBLIC_API_URL=https://localhost:9443/api
+TRUST_PROXY=1
+
+docker compose -f deploy/docker-compose.yml --profile gateway up -d --build
+docker compose -f deploy/docker-compose.yml cp \
+  gateway:/data/caddy/pki/authorities/local/root.crt deploy/caddy-root.crt
+curl --cacert deploy/caddy-root.crt https://localhost:9443/
+```
+
+### Database roles
+
+The API never connects as a superuser. Postgres has two login roles:
+
+| Role | Used by | Privileges |
+| --- | --- | --- |
+| `olb_owner` (`DB_OWNER_USER`) | one-shot `migrate`, `roles`, `seed.sh league`, backup, restore and physical purge | owns the database, the `public` schema, every table/sequence/function and the migration ledger |
+| `olb_api` (`DB_API_USER`) | API replicas and `up.sh` | `SELECT`/`INSERT` on `events` and `audit_log`; `SELECT` on `schema_migrations`; normal DML on games, catalog, auth, proposals, consents, redactions and summaries; no DDL |
+
+`deploy/sql/roles.sql` creates both roles, sets `ALTER DEFAULT PRIVILEGES` so
+tables and sequences created by later owner-run migrations are granted to the
+runtime role, grants `EXECUTE` on the trigger functions and then revokes
+`UPDATE`/`DELETE`/`TRUNCATE` on `events` and `audit_log` (and writes on the
+ledger). The append-only trigger still checks `olb.event_purge`/`olb.audit_purge`
+as an accident guard, but that setting is not a privilege: the runtime role
+cannot update those tables even with it on. The `005e` trigger updates
+`games.seq` as the inserting user, and the runtime role has `UPDATE` on `games`,
+so normal appends work without `SECURITY DEFINER`.
+
+The roles are created on a fresh volume by the Postgres entrypoint and re-applied
+after every migration by the `roles` one-shot. To repair them by hand:
+
+```bash
+./deploy/apply-roles.sh
+./deploy/apply-roles.sh --db olb_restore_test
+```
+
+Prove the boundary against a running database:
+
+```bash
+docker compose -f deploy/docker-compose.yml exec -T postgres \
+  psql -U olb_api -d olb -c "UPDATE events SET body = body WHERE false"
+# ERROR: permission denied for table events
+
+docker compose -f deploy/docker-compose.yml exec -T postgres \
+  psql -U olb_api -d olb -c \
+  "SET olb.event_purge='on'; DELETE FROM events WHERE false"
+# ERROR: permission denied for table events
+
+docker compose -f deploy/docker-compose.yml exec -T postgres \
+  psql -U olb_api -d olb -c "SELECT count(*) FROM events"
+# works
+```
+
+### Migrations
+
+The API no longer assumes it may run DDL. Both packages run `migrate` once as
+`olb_owner` before any API replica starts
+(`depends_on: condition: service_completed_successfully`), then run `roles` to
+re-apply grants, and start the API with `MIGRATE_ON_START=false`. The API does no
+migrations or other DDL at startup; `/health/ready` stays `503` with a reason
+until the ledger contains every migration and checksum this build expects. This
+also removes the old 60-second advisory-lock race when replicas boot together.
+
+```bash
+# Run the pending migrations again after pulling a release.
+docker compose -f deploy/docker-compose.yml run --rm migrate
+docker compose -f deploy/docker-compose.scaled.yml run --rm migrate
+```
+
+`npm run db:migrate` (`node dist/scripts/migrate.js`) does the same from a
+release when `DATABASE_URL` is the owner URL. A failed migration rolls back its
+DDL and leaves no ledger row, so it can be fixed and retried. `schema_migrations`
+stores a SHA-256 checksum of each applied migration; the API fails readiness with
+the version name if the SQL file changed after it was applied. The `005*` and
+`006` migrations were edited in place while this branch was unreleased; once the
+branch is merged, every applied migration is frozen and changes require a new
+version. Add a new `005x_*` or later migration instead of editing a shipped one.
+The migration lock has a 10 second `lock_timeout`, so a stuck DDL statement fails
+loudly instead of hanging a replica boot.
+
+`games.seq` stays a stored high-water mark rather than a value recomputed on
+every read: `lastSeq` is part of the game response and the append path already
+holds the game row lock, so a trigger keeps it equal to the maximum event
+sequence after each insert. A guard rejects decreases or values ahead of the
+log. Recomputing it per read would change the API contract for no gain.
+
+There is no automatic down path. To undo one migration, take a backup, stop the
+API, and run the reverse DDL below inside a transaction, then delete its row from
+`schema_migrations`. Re-apply the forward migration before restarting if the
+build expects it.
+
+| Version | Forward change | Manual reversal |
+| --- | --- | --- |
+| `001_league_domain` | League tables, `games`, `events`, `proposals`. | `DROP TABLE game_summaries, roster_entries, players, team_seasons, teams, competitions, seasons, organizations, proposals, events, games CASCADE;` |
+| `002_auth` | `users`, `sessions`, `memberships` and indexes. | `DROP TABLE memberships, sessions, users CASCADE;` |
+| `003_player_privacy` | `players.name_public`, `player_consents`. | `DROP TABLE player_consents; ALTER TABLE players DROP COLUMN name_public;` |
+| `004_privacy_hardening` | `games.organization_id`, `event_redactions`. | `DROP TABLE event_redactions; DROP INDEX games_organization; ALTER TABLE games DROP COLUMN organization_id;` |
+| `005_append_only_events` | Rejects `UPDATE`/`DELETE`/`TRUNCATE` on `events` unless `olb.event_purge='on'`; ties `game_id`/`seq` to the body. | `DROP TRIGGER events_no_truncate ON events; DROP TRIGGER events_no_update_delete ON events; DROP FUNCTION olb_reject_event_mutation(); ALTER TABLE events DROP CONSTRAINT events_body_identity;` |
+| `005b_proposal_status` | `proposals.status` CHECK. | `ALTER TABLE proposals DROP CONSTRAINT proposals_status_check;` |
+| `005c_session_expiry` | `sessions(expires_at)` index. | `DROP INDEX sessions_expires_at;` |
+| `005d_membership_cleanup` | Removes polymorphic memberships when their scope row is deleted. | `DROP TRIGGER organizations_memberships_cleanup ON organizations; DROP TRIGGER competitions_memberships_cleanup ON competitions; DROP TRIGGER team_seasons_memberships_cleanup ON team_seasons; DROP FUNCTION olb_delete_scope_memberships();` |
+| `005e_game_seq` | Derives `games.seq` from inserted events and rejects decreases. | `DROP TRIGGER games_seq_monotonic ON games; DROP FUNCTION olb_guard_game_seq(); DROP TRIGGER events_sync_game_seq ON events; DROP FUNCTION olb_sync_game_seq();` |
+| `006_audit_log` | `audit_log` table, organization/time indexes, and append-only triggers (`olb.audit_purge='on'` bypass). Actor and organization UUIDs have no foreign keys so history outlives subjects. | `DROP TABLE audit_log; DROP FUNCTION olb_reject_audit_mutation();` |
+
+### Backups and restore
+
+Back up Postgres only; Redis holds no durable game data. Both packages use the
+same service names the scripts read from `.env` (`POSTGRES_SERVICE`: `postgres`
+for basic, `db` for scaled), and the dump runs as `olb_owner`.
+
+```bash
+./deploy/backup.sh                       # deploy/backups/olb-YYYYmmdd-HHMMSS.dump
+BACKUP_AGE_RECIPIENT=age1... ./deploy/backup.sh   # olb-*.dump.age
+RETENTION_DAYS=14 ./deploy/backup.sh     # keep 14 days instead of 7
+./deploy/backup.sh --dry-run             # list what retention would delete
+BACKUP_CONTAINER=olb-postgres ./deploy/backup.sh  # the manual deployment
+
+# Restore into a scratch database. The live database requires --force.
+./deploy/restore.sh deploy/backups/olb-20261105-030000.dump --db olb_restore_test
+BACKUP_AGE_IDENTITY=keys.txt \
+  ./deploy/restore.sh deploy/backups/olb-20261105-030000.dump.age --db olb_restore_test
+```
+
+`backup.sh` writes a custom-format archive (`pg_dump -Fc`), never a plain SQL
+file, and prunes by file age (`RETENTION_DAYS`, default 7); it prints each
+deleted file, and `--dry-run` lists them without writing or deleting anything.
+It waits up to 30 seconds for `pg_isready`; after the dump it lists the archive
+with `pg_restore --list` and only then publishes the file. A truncated or
+unreadable dump exits non-zero and publishes nothing.
+
+The scripts run with `umask 077`: the backup directory is `0700` and dumps are
+`0600`. The generated `.env` sets `BACKUP_PRODUCTION=1`, so the canonical
+packages refuse a plaintext dump unless `BACKUP_AGE_RECIPIENT` is set or
+`BACKUP_ALLOW_PLAINTEXT=1` explicitly acknowledges that the file contains player
+and guardian PII. A missing `age` binary fails clearly. `--dev` disables the
+policy for a throwaway database. Encrypted archives restore with
+`BACKUP_AGE_IDENTITY` pointing at the private key.
+
+`restore.sh` decrypts and validates the archive (`pg_restore --list`) BEFORE it
+creates or cleans the target, so a corrupt file cannot leave a partial database.
+It refuses to touch the live database without `--force`, refuses the cluster
+databases, creates the target as the superuser and restores the objects as
+`olb_owner`. The restored database has the data but not the runtime grants:
+before serving from it, run `./deploy/apply-roles.sh --db <name>`.
+
+Retention is not an erasure mechanism: a player deleted from the live database
+(including `?force=true`) remains inside backups until those backups age out. A
+nightly cron job:
+
+```cron
+0 3 * * * cd /home/benyp/work/olb/olb-api && BACKUP_AGE_RECIPIENT=age1... ./deploy/backup.sh >> /var/log/olb-backup.log 2>&1
+```
+
+The same thing as a systemd timer (`/etc/systemd/system/olb-backup.service`
+plus `olb-backup.timer`, `OnCalendar=*-*-* 03:00:00`) is preferable on a host
+that already uses systemd. Whatever the scheduler, copy the dumps off-host:
+
+```bash
+rsync -a --delete deploy/backups/ backup-host:/srv/olb-backups/
+```
+
+A backup is not verified until it has been restored. Run the drill above after
+changing the schema, compare the table counts and one game state, then drop the
+scratch database with the command `restore.sh` prints.
+
+### Upgrade from a single-role database
+
+An existing deployment created before role separation has one login (usually
+`postgres`) that owns every table, and the API connects as it. Keep the data:
+
+1. Stop the API and web, keep the Postgres volume:
+   `docker compose -f deploy/docker-compose.yml stop api web` (add `gateway`
+   when its profile is running; use the scaled equivalents). Do not run
+   `down -v`.
+2. Back up first: `./deploy/backup.sh` against the old stack.
+3. Update `deploy/.env`: `init-env.sh` preserves an existing
+   `POSTGRES_PASSWORD` as `POSTGRES_SUPERUSER_PASSWORD`; set
+   `DB_LEGACY_OWNER=postgres` (or the old login) when running the repair.
+4. Start only the database with the new compose file:
+   `docker compose -f deploy/docker-compose.yml up -d postgres`
+   (scaled: `up -d db`).
+5. Move ownership and create the roles, on the running database:
+   `./deploy/apply-roles.sh --legacy-owner postgres`.
+   This creates `olb_owner`/`olb_api`, alters every table, sequence, function,
+   view, the `public` schema and the database to `olb_owner`, and installs the
+   default privileges and runtime grants. It is idempotent.
+6. Start the rest: `docker compose -f deploy/docker-compose.yml up -d --build`.
+   `migrate` runs as `olb_owner`, `roles` re-applies the grants, and the API
+   starts with the runtime role. Confirm `curl -fsS http://127.0.0.1:3201/health/ready`.
+
+For a manual Postgres (for example the host `olb-postgres`), run the same
+`roles.sql` with `psql -v owner_user=... -v api_user=... -v legacy_owner=postgres`,
+then point the API at `olb_api`. Rotate the old password after the cutover.
+
+### Plain processes (`up.sh`)
+
+For a host that already has Node 24 and Postgres, `deploy/up.sh` builds and runs
+the stack as plain processes: no Docker, no root, no service manager. The
+Compose packages above remain the canonical deployment; this path is for
+development and a single host behind a reverse proxy.
+
+```bash
+DATABASE_URL=postgres://olb_owner:...@127.0.0.1:5432/olb ./deploy/up.sh
+
+# Role separation: migrate once as owner, run the API as the runtime role.
+DATABASE_URL=postgres://olb_api:...@127.0.0.1:5432/olb \
+MIGRATE_DATABASE_URL=postgres://olb_owner:...@127.0.0.1:5432/olb \
+  ./deploy/up.sh
+
+SEED=1 SEED_ADMIN_PASSWORD=... SEED_NORTE_PASSWORD=... \
+  SEED_TIBURONES_PASSWORD=... SEED_VERIFIER_PASSWORD=... ./deploy/up.sh
+./deploy/down.sh
+```
+
+There is no weak `DATABASE_URL` default: the script refuses to start without
+one. `DATABASE_URL` has no default credentials and `MIGRATE_DATABASE_URL` is
+optional. With it, `up.sh` runs `npm run db:migrate` as the owner and starts the
+API with `MIGRATE_ON_START=false`; without it, the API applies its own
+migrations, which only works when `DATABASE_URL` owns the schema.
+
+Both processes bind `127.0.0.1` by default (`BIND_HOST` overrides it
+deliberately; the API uses `deploy/bind-loopback.cjs` because Node's default
+`listen(port)` binds every interface). `PUBLIC_HOST` defaults to `localhost`;
+set it to the LAN or tailnet name only when a reverse proxy serves that name.
+`CORS_ORIGIN` always includes `localhost` and `127.0.0.1` on both ports in
+addition to the public URLs. Startup order is API, then web; `up.sh` waits for
+`/health/ready` and `/`, so a printed URL has already answered. It refuses to
+start when the API or web port is already listening (`ss -ltn`), before building
+anything.
+
+`up.sh` builds `../olb-contract`, the API, and the web app with
+`NEXT_PUBLIC_API_URL=<API_PUBLIC_URL>` baked into the client bundles, and runs
+the standalone Next output (`node .next/standalone/server.js`) with
+`HOSTNAME=$BIND_HOST`, copying `.next/static` and `public` into the standalone
+directory first. The web server also receives
+`API_URL=http://127.0.0.1:<API_PORT>` for its server components.
+
+`CORS_ORIGIN` is a comma-separated allowlist, never a wildcard. In production
+the API refuses to boot when it is unset; outside production it defaults to
+`http://localhost:3000,http://127.0.0.1:3000`. Set `TRUST_PROXY=1` (or the number
+of trusted proxy hops) only when the API sits behind the gateway or another
+reverse proxy, so `req.ip` and the login/SSE per-IP limits see the client
+address; leave it unset for a directly exposed listener.
+
+With `SEED=1` it then runs `npm run seed:league` (as the owner URL, because it
+runs migrations) and `API_URL=http://127.0.0.1:<API_PORT> npm run seed:full`.
+Seeding is opt-in (default `SEED=0`) and both commands only create missing rows.
+The four `SEED_*_PASSWORD` variables are required when `SEED=1`; there are no
+built-in demo passwords. `seed:full` additionally needs `SEED_ADMIN_PASSWORD`
+(and uses `SEED_ADMIN_EMAIL`, default `admin@liga-metropolitana.olb`).
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `BIND_HOST` | `127.0.0.1` | Listener address for both processes; set `0.0.0.0` only behind a deliberate proxy/firewall |
+| `PUBLIC_HOST` | `localhost` | Host baked into the client URLs and printed at the end |
+| `API_PUBLIC_URL` | `http://$PUBLIC_HOST:$API_PORT` | Public API origin baked into the web bundle and allowed by CORS |
+| `WEB_PUBLIC_URL` | `http://$PUBLIC_HOST:$WEB_PORT` | Public web origin printed and allowed by CORS |
+| `API_PORT` | `3001` | API listener and public URL port |
+| `WEB_PORT` | `3000` | Web listener and public URL port (portal and `/score`) |
+| `DATABASE_URL` | — (required) | API and seed connection string; no weak default |
+| `MIGRATE_DATABASE_URL` | — | Owner URL; when set, migrations run once and the API skips startup DDL |
+| `PGSSL` | `0` | `true` enables TLS to Postgres; the server certificate is verified |
+| `PGSSL_REJECT_UNAUTHORIZED` | `1` | `false` disables certificate verification; throwaway environments only |
+| `PGSSL_CA` | — | Path to a PEM CA bundle used to verify a private Postgres certificate |
+| `SEED` | `0` | `1` runs both seed commands; requires the four passwords below |
+| `SEED_ADMIN_PASSWORD` | — | Password for the seeded organization admin (required when `SEED=1`) |
+| `SEED_NORTE_PASSWORD` | — | Password for the seeded competition admin |
+| `SEED_TIBURONES_PASSWORD` | — | Password for the seeded team admin/scorer |
+| `SEED_VERIFIER_PASSWORD` | — | Password for the seeded verifier |
+| `ALLOW_KNOWN_DEMO_PASSWORDS` | `0` | `1` lets production boot despite known demo passwords; warning only |
+| `RUN_DIR` | `deploy/run` | PID files (`api.pid`, `web.pid`) |
+| `LOG_DIR` | `deploy/logs` | `api.log`, `web.log` |
+
+The scripts leave the network alone: no `tailscale serve` and no firewall
+changes. The final lines print the web and API URLs and the PID/log paths.
+`deploy/run/` and `deploy/logs/` are gitignored.
+
+### HTTPS tailnet (Tailscale Serve)
+
+Tailscale Serve terminates TLS and proxies to the local ports, so the processes
+keep listening on loopback and only the public URLs change:
+
+```bash
+tailscale serve --bg --https=8443 http://127.0.0.1:3000
+tailscale serve --bg --https=8444 http://127.0.0.1:3001
+PUBLIC_HOST=arch-server.tailc46b97.ts.net \
+WEB_PUBLIC_URL=https://arch-server.tailc46b97.ts.net:8443 \
+API_PUBLIC_URL=https://arch-server.tailc46b97.ts.net:8444 \
+DATABASE_URL=postgres://olb_owner:...@127.0.0.1:5432/olb \
+  ./deploy/up.sh
+```
+
+The HTTPS URL is tailnet only: Serve publishes on the tailnet, not the public
+internet, and nothing here enables Funnel. Because it is a real HTTPS origin, it
+is also the only URL where the service worker and the offline `/score` flow
+work; plain `http://<host>:3000` is for direct/local access only.
+
+### Migrating from the separate scorer
+
+`./deploy/down.sh` also stops a `deploy/run/scorer.pid` left by the old
+three-process deploy and removes it, so a cutover does not leave `:3002` running.
+
+Local drafts use the merged scorer's export/import bundle
+(`olb.local-games/1`). The retired scorer keeps an `/export` page at tag
+`v0.1.0-legacy`: run it on `:3002`, export each device's drafts, and import the
+JSON in `/score`. A device that cannot run that build must re-enter its drafts
+in `/score` or finish them on the old scorer before the cutover. New drafts live
+in `/score` on the web origin and move through its Export/Import controls.
+
 ## Configuration
 
 The API reads its environment once at boot through `src/config/config.ts`.
@@ -163,7 +520,10 @@ re-reads configuration.
 | Variable | Default | Production |
 | --- | --- | --- |
 | `NODE_ENV` | `development` | Set to `production` |
-| `PORT` | `3000` | Optional; the image sets `3001` |
+| `PORT` | `3001` | Optional; the image and `up.sh` use `3001` |
+| `MIGRATE_ON_START` | `true` | The canonical compose packages set `false` and run the one-shot `migrate` as the owner |
+| `SESSION_TTL_HOURS` | `24` | Sliding session lifetime; renews on use |
+| `SESSION_MAX_DAYS` | `7` | Absolute session lifetime, regardless of renewal |
 | `DATABASE_URL` | memory store | **Required** unless `ALLOW_MEMORY_STORE=1` |
 | `ALLOW_MEMORY_STORE` | `false` | Explicit opt-in for the in-memory store; destructive |
 | `PGSSL` | `false` | Optional; `true` enables TLS and verifies the server certificate |
@@ -280,9 +640,10 @@ because the table is evidence of past access and consent changes.
 `SET LOCAL olb.audit_purge = 'on'`, mirroring the event-log guard. The actors and
 organizations it references are stored as plain UUIDs without foreign keys, so
 deleting a user or an organization never removes or blocks its audit history.
-The setting prevents accidental mutation; it is not a security boundary. Anyone
-who holds the application database credentials can set it. Database role
-separation is planned for Phase 7 and is not implemented here.
+The setting prevents accidental mutation. It is not the security boundary: the
+canonical deployment runs the API as `olb_api`, which has only `SELECT` and
+`INSERT` on `audit_log`, so setting the GUC does not let it rewrite a row. The
+owner role runs the audited purge procedure. See [Database roles](#database-roles).
 
 Request bodies are validated in explicit helpers (`parseForce`, UUIDv7 checks,
 event parsing through `@olb/contract`, and the per-field parsers in each
@@ -293,115 +654,18 @@ duplicate the contract's own validation. New routes follow the same pattern:
 validate at the boundary, return a 400 with a field-specific message, and keep
 the contract parser authoritative.
 
-Back up Postgres only; Redis holds no durable game data. In the scaled project
-the database container is `olb-scaled-db-1`:
+Back up Postgres only; Redis holds no durable game data. The scripts read the
+database service from `.env`, so `./deploy/backup.sh` works for both packages.
+See [Backups and restore](#backups-and-restore).
+
+The scaled compose has its own project name and volume, so `down -v` does not
+touch the basic package's database. To roll back to one replica, stop the scaled
+project and start `deploy/up.sh` against the database you intend to keep.
 
 ```bash
-BACKUP_CONTAINER=olb-scaled-db-1 ./deploy/backup.sh
-RESTORE_CONTAINER=olb-scaled-db-1 ./deploy/restore.sh <dump> --db olb_restore_check
+# Stop the stack. down -v also removes the project-scoped Postgres volume.
+docker compose -f deploy/docker-compose.yml down
 ```
-
-The scaled compose has its own `olb-scaled_olb-pgdata` volume and its own
-project name, so `down -v` does not touch the basic package's database. To roll
-back to one replica, stop the scaled project and start `deploy/up.sh` against
-the database you intend to keep.
-
-```bash
-# Stop the stack. The named volume is project-scoped, so this only removes
-# the deploy package's Postgres data, never the manual olb-postgres volume.
-docker compose -f deploy/docker-compose.yml down -v
-```
-
-### Backups and restore
-
-```bash
-./deploy/backup.sh                       # deploy/backups/olb-YYYYmmdd-HHMMSS.dump
-RETENTION_DAYS=14 ./deploy/backup.sh     # keep 14 days instead of 7
-./deploy/backup.sh --dry-run             # print what retention would delete
-BACKUP_AGE_RECIPIENT=age1... ./deploy/backup.sh  # write olb-*.dump.age
-BACKUP_CONTAINER=olb-postgres ./deploy/backup.sh   # dump the manual deployment
-
-# Restore into a scratch database. `olb` itself requires --force.
-./deploy/restore.sh deploy/backups/olb-20261105-030000.dump --db olb_restore_test
-BACKUP_AGE_IDENTITY=keys.txt \
-  ./deploy/restore.sh deploy/backups/olb-20261105-030000.dump.age --db olb_restore_test
-RESTORE_CONTAINER=olb-postgres \
-  ./deploy/restore.sh deploy/backups/olb-20261105-030000.dump --db olb_restore_test
-
-# Remove the drill database when the comparison is done.
-docker exec olb-postgres dropdb -U postgres olb_restore_test
-```
-
-`backup.sh` writes a custom-format archive (`pg_dump -Fc`), never a plain SQL
-file, and prunes by file age (`RETENTION_DAYS`, default 7); it prints each
-deleted file, and `--dry-run` lists them without writing or deleting anything.
-The script runs with `umask 077`: the backup directory is `0700` and dumps are
-`0600`, so the database contents are not readable by other local users. Set
-`BACKUP_AGE_RECIPIENT` to encrypt with `age`; the output is
-`olb-*.dump.age`, and a missing `age` binary fails clearly. Restore an encrypted
-archive with `BACKUP_AGE_IDENTITY` pointing at the private key. Before dumping
-it waits up to 30 seconds for `pg_isready`, so a backup taken while Postgres is
-still starting does not fail or capture a half-open server. After the dump it
-lists the archive with `pg_restore --list` and only then publishes the file; a
-truncated or unreadable dump exits non-zero and publishes nothing.
-
-Retention is not an erasure mechanism: a player deleted from the live database
-(including `?force=true`) remains inside backups until those backups age out. A nightly
-cron job:
-
-```cron
-0 3 * * * cd /home/benyp/work/olb/olb-api && ./deploy/backup.sh >> /var/log/olb-backup.log 2>&1
-```
-
-The same thing as a systemd timer (`/etc/systemd/system/olb-backup.service`
-plus `olb-backup.timer`, `OnCalendar=*-*-* 03:00:00`) is preferable on a host
-that already uses systemd. Whatever the scheduler, copy the dumps off-host:
-
-```bash
-rsync -a --delete deploy/backups/ backup-host:/srv/olb-backups/
-```
-
-A backup is not verified until it has been restored. Run the drill above after
-changing the schema, and compare the table counts and one game state before
-dropping the scratch database.
-
-### Migrations
-
-The API applies pending migrations at startup and `npm run db:migrate`
-(`node dist/scripts/migrate.js`) does the same from a release. A failed
-migration rolls back its DDL and leaves no ledger row, so it can be fixed and
-retried. `schema_migrations` stores a SHA-256 checksum of each applied
-migration; startup fails with the version name if the SQL file changed after it
-was applied. The `005*` and `006` migrations were edited in place while this
-branch was unreleased; once the branch is merged, every applied migration is
-frozen and changes require a new version. Add a new `005x_*` or later migration
-instead of editing a shipped one. The migration lock has a 10 second
-`lock_timeout`, so a stuck DDL statement fails loudly instead of hanging a
-replica boot.
-
-`games.seq` stays a stored high-water mark rather than a value recomputed on
-every read: `lastSeq` is part of the game response and the append path already
-holds the game row lock, so a trigger keeps it equal to the maximum event
-sequence after each insert. A guard rejects decreases or values ahead of the
-log. Recomputing it per read would change the API contract for no gain.
-
-There is no automatic down path. To undo one migration, take a backup, stop
-the API, and run the reverse DDL below inside a transaction, then delete its
-row from `schema_migrations`. Re-apply the forward migration before restarting
-if the build expects it.
-
-| Version | Forward change | Manual reversal |
-| --- | --- | --- |
-| `001_league_domain` | League tables, `games`, `events`, `proposals`. | `DROP TABLE game_summaries, roster_entries, players, team_seasons, teams, competitions, seasons, organizations, proposals, events, games CASCADE;` |
-| `002_auth` | `users`, `sessions`, `memberships` and indexes. | `DROP TABLE memberships, sessions, users CASCADE;` |
-| `003_player_privacy` | `players.name_public`, `player_consents`. | `DROP TABLE player_consents; ALTER TABLE players DROP COLUMN name_public;` |
-| `004_privacy_hardening` | `games.organization_id`, `event_redactions`. | `DROP TABLE event_redactions; DROP INDEX games_organization; ALTER TABLE games DROP COLUMN organization_id;` |
-| `005_append_only_events` | Rejects `UPDATE`/`DELETE`/`TRUNCATE` on `events` unless `olb.event_purge='on'`; ties `game_id`/`seq` to the body. | `DROP TRIGGER events_no_truncate ON events; DROP TRIGGER events_no_update_delete ON events; DROP FUNCTION olb_reject_event_mutation(); ALTER TABLE events DROP CONSTRAINT events_body_identity;` |
-| `005b_proposal_status` | `proposals.status` CHECK. | `ALTER TABLE proposals DROP CONSTRAINT proposals_status_check;` |
-| `005c_session_expiry` | `sessions(expires_at)` index. | `DROP INDEX sessions_expires_at;` |
-| `005d_membership_cleanup` | Removes polymorphic memberships when their scope row is deleted. | `DROP TRIGGER organizations_memberships_cleanup ON organizations; DROP TRIGGER competitions_memberships_cleanup ON competitions; DROP TRIGGER team_seasons_memberships_cleanup ON team_seasons; DROP FUNCTION olb_delete_scope_memberships();` |
-| `005e_game_seq` | Derives `games.seq` from inserted events and rejects decreases. | `DROP TRIGGER games_seq_monotonic ON games; DROP FUNCTION olb_guard_game_seq(); DROP TRIGGER events_sync_game_seq ON events; DROP FUNCTION olb_sync_game_seq();` |
-| `006_audit_log` | `audit_log` table, organization/time indexes, and append-only triggers (`olb.audit_purge='on'` bypass). Actor and organization UUIDs have no foreign keys so history outlives subjects. | `DROP TABLE audit_log; DROP FUNCTION olb_reject_audit_mutation();` |
 
 ### Event purges
 
@@ -411,8 +675,17 @@ is an operator procedure, not an API endpoint:
 
 ```bash
 npm run build
-DATABASE_URL=... npm run events:purge-redacted -- --dry-run --actor deploy-1
-DATABASE_URL=... npm run events:purge-redacted -- --game <game-id> --actor deploy-1 --confirm
+DATABASE_URL=postgres://olb_owner:...@127.0.0.1:5432/olb \
+  npm run events:purge-redacted -- --dry-run --actor deploy-1
+DATABASE_URL=postgres://olb_owner:...@127.0.0.1:5432/olb \
+  npm run events:purge-redacted -- --game <game-id> --actor deploy-1 --confirm
+
+# Canonical compose, where Postgres has no host port. Source .env for the owner
+# URL, and use db:5432 with docker-compose.scaled.yml.
+set -a; . deploy/.env; set +a
+docker compose -f deploy/docker-compose.yml exec -T \
+  -e DATABASE_URL="postgres://$DB_OWNER_USER:$DB_OWNER_PASSWORD@postgres:5432/$POSTGRES_DB" \
+  api node dist/scripts/purge-redacted-events.js --game <game-id> --actor deploy-1 --confirm
 ```
 
 The script rewrites only the fields listed in `event_redactions`, inside one
@@ -435,112 +708,11 @@ per the retention policy in "Backups and restore", and record which dumps were
 destroyed. Erasure is not complete while a backup with the original value is
 still restorable.
 
-The purge setting prevents accidental mutation; it is not a security boundary.
-Anyone who holds the application database credentials can set
-`olb.event_purge` and rewrite events. Database role separation (an API role
-without `UPDATE`/`DELETE` on `events` and without the setting) is planned for
-Phase 7 and is not implemented here.
-
-## Deploy (local/tailnet)
-
-For a host that already has Node 22 and Postgres, `deploy/up.sh` builds and runs
-the stack as plain processes: no Docker, no root, no service manager. This is the
-manual deployment used on the tailnet host; the Compose package above stays the
-self-contained demo.
-
-```bash
-./deploy/up.sh                    # build and start; seeds only when SEED=1
-SEED=1 SEED_ADMIN_PASSWORD=... SEED_NORTE_PASSWORD=... \
-  SEED_TIBURONES_PASSWORD=... SEED_VERIFIER_PASSWORD=... ./deploy/up.sh
-./deploy/down.sh                  # stop both process groups (safe twice)
-```
-
-The scorer is part of the web app at `/score`; there is no separate scorer
-process or port. `up.sh` builds `../olb-contract`, the API, and the web app with
-`NEXT_PUBLIC_API_URL=<API_PUBLIC_URL>` baked into the client
-bundles, and runs the standalone Next output (`node .next/standalone/server.js`)
-with `HOSTNAME=0.0.0.0`, copying `.next/static` and `public` into the standalone
-directory first. The web server also receives
-`API_URL=http://127.0.0.1:<API_PORT>` for its server components.
-
-Startup order is API, then web. The API starts with `DATABASE_URL`, `PORT` and
-`CORS_ORIGIN` covering the web and API public URLs plus the plain
-`http://<PUBLIC_HOST>:<port>` origins, and applies pending
-migrations on boot. `up.sh` waits for `/health`, then for `/` on the web app, so
-a printed URL has already answered. It refuses to start when `:3000` or `:3001`
-is already listening (`ss -ltn`), before building anything; a legacy scorer on
-`:3002` is no longer checked or started.
-
-`CORS_ORIGIN` is a comma-separated allowlist, never a wildcard. `up.sh` and both
-compose files set it; the `Dockerfile` deliberately sets no runtime origin, so
-the deployment must pass one. In production the API refuses to boot when
-`CORS_ORIGIN` is unset; outside production it defaults to
-`http://localhost:3000,http://127.0.0.1:3000`. Set `TRUST_PROXY=1` (or the
-number of trusted proxy hops) only when the API sits behind the gateway or
-another reverse proxy, so `req.ip` and the login/SSE per-IP limits see the
-client address; leave it unset for a directly exposed listener.
-
-With `SEED=1` it then runs `npm run seed:league` and
-`API_URL=http://127.0.0.1:<API_PORT> npm run seed:full`. Seeding is opt-in
-(default `SEED=0`) and both commands only create missing rows: a second run does
-not reset a password, a public-name consent or another edited value. The four
-`SEED_*_PASSWORD` variables are required when `SEED=1`; there are no built-in
-demo passwords. `seed:full` additionally needs `SEED_ADMIN_PASSWORD` (and uses
-`SEED_ADMIN_EMAIL`, default `admin@liga-metropolitana.olb`).
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `PUBLIC_HOST` | `arch-server.tailc46b97.ts.net` | MagicDNS name baked into the client URLs and printed at the end |
-| `API_PUBLIC_URL` | `http://$PUBLIC_HOST:$API_PORT` | Public API origin baked into the web bundle and allowed by CORS |
-| `WEB_PUBLIC_URL` | `http://$PUBLIC_HOST:$WEB_PORT` | Public web origin printed and allowed by CORS |
-| `API_PORT` | `3001` | API listener and public URL port |
-| `WEB_PORT` | `3000` | Web listener and public URL port (portal and `/score`) |
-| `DATABASE_URL` | `postgres://postgres:olb@127.0.0.1:5432/olb` | API and seed connection string |
-| `PGSSL` | `0` | `true` enables TLS to Postgres; the server certificate is verified |
-| `PGSSL_REJECT_UNAUTHORIZED` | `1` | `false` disables certificate verification; throwaway environments only |
-| `PGSSL_CA` | — | Path to a PEM CA bundle used to verify a private Postgres certificate |
-| `SEED` | `0` | `1` runs both seed commands; requires the four passwords below |
-| `SEED_ADMIN_PASSWORD` | — | Password for the seeded organization admin (required when `SEED=1`) |
-| `SEED_NORTE_PASSWORD` | — | Password for the seeded competition admin |
-| `SEED_TIBURONES_PASSWORD` | — | Password for the seeded team admin/scorer |
-| `SEED_VERIFIER_PASSWORD` | — | Password for the seeded verifier |
-| `ALLOW_KNOWN_DEMO_PASSWORDS` | `0` | `1` lets production boot despite known demo passwords; warning only |
-| `RUN_DIR` | `deploy/run` | PID files (`api.pid`, `web.pid`) |
-| `LOG_DIR` | `deploy/logs` | `api.log`, `web.log` |
-
-The scripts bind `0.0.0.0` and leave the network alone: no `tailscale serve` and
-no firewall changes. The final lines print the web and API URLs and the PID/log
-paths. `deploy/run/` and `deploy/logs/` are gitignored.
-
-### HTTPS tailnet (Tailscale Serve)
-
-Tailscale Serve terminates TLS and proxies to the local ports, so the processes
-keep listening on `3000`/`3001` and only the public URLs change:
-
-```bash
-tailscale serve --bg --https=8443 http://127.0.0.1:3000
-tailscale serve --bg --https=8444 http://127.0.0.1:3001
-WEB_PUBLIC_URL=https://arch-server.tailc46b97.ts.net:8443 \
-API_PUBLIC_URL=https://arch-server.tailc46b97.ts.net:8444 \
-./deploy/up.sh
-```
-
-The HTTPS URL is tailnet only: Serve publishes on the tailnet, not the public
-internet, and nothing here enables Funnel. Because it is a real HTTPS origin, it
-is also the only URL where the service worker and the offline `/score` flow
-work; plain `http://<host>:3000` is for direct/local access only.
-
-### Migrating from the separate scorer
-
-`./deploy/down.sh` also stops a `deploy/run/scorer.pid` left by the old
-three-process deploy and removes it, so a cutover does not leave `:3002` running.
-
-Local drafts use the merged scorer's export/import bundle
-(`olb.local-games/1`). The retired scorer keeps an `/export` page at tag
-`v0.1.0-legacy`: run it on `:3002`, export each device's drafts, and import the
-JSON in `/score`. A device that cannot run that build must re-enter its drafts
-in `/score` or finish them on the old scorer before the cutover. New drafts live
-in `/score` on the web origin and move through its Export/Import controls.
+The purge setting prevents accidental mutation; it is not the security boundary.
+The canonical deployment runs the API as `olb_api`, which has only `SELECT` and
+`INSERT` on `events`: setting `olb.event_purge` does not give it permission to
+rewrite a row. The script runs as the owner role (`olb_owner`), which owns the
+table, in one audited transaction. See [Database roles](#database-roles).
 
 ## Errors
 
