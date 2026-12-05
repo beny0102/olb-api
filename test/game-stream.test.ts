@@ -1,5 +1,5 @@
 import { filter } from "rxjs";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { initialState, type GameState } from "@olb/contract/domain";
 import { MemoryGameStreamBus } from "../src/games/game-stream.bus.js";
 import { GameStreamService } from "../src/games/game-stream.service.js";
@@ -62,6 +62,26 @@ describe("GameStreamService", () => {
     await service.publish("game-2", state(1));
 
     expect(received.map((entry) => entry.lastSeq)).toEqual([1]);
+  });
+
+  it("forgets a primed stream that never gains a subscriber", async () => {
+    vi.useFakeTimers();
+    try {
+      const { service, received } = await setup();
+      service.observe("game-primed", -1);
+      await service.publish("game-primed", state(0));
+      await vi.advanceTimersByTimeAsync(60_001);
+      await service.publish("game-primed", state(1));
+
+      service
+        .watch("game-primed")
+        .subscribe((update) => received.push(update.state));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(received).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("delivers the first event at seq 0", async () => {

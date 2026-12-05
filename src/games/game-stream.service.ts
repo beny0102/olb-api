@@ -26,12 +26,16 @@ export interface GameStreamUpdate {
   state: GameState;
 }
 
+const PRIMED_STREAM_TTL_MS = 60_000;
+
 interface Stream {
   subject: ReplaySubject<GameStreamUpdate>;
   /** Highest lastSeq delivered locally; -1 means no state has been observed. */
   latestSeq: number;
   /** Local subscribers; the map entry is dropped when this returns to zero. */
   subscribers: number;
+  /** Drops a snapshot-primed stream that never acquires a subscriber. */
+  primedTimer: NodeJS.Timeout;
 }
 
 /**
@@ -85,6 +89,7 @@ export class GameStreamService implements OnModuleInit, OnModuleDestroy {
     return defer(() => {
       const stream = this.stream(gameId);
       stream.subscribers += 1;
+      clearTimeout(stream.primedTimer);
       return stream.subject
         .asObservable()
         .pipe(finalize(() => this.release(gameId, stream)));
@@ -104,6 +109,7 @@ export class GameStreamService implements OnModuleInit, OnModuleDestroy {
   forget(gameId: string): void {
     const stream = this.streams.get(gameId);
     if (stream !== undefined && stream.subscribers === 0) {
+      clearTimeout(stream.primedTimer);
       this.streams.delete(gameId);
       stream.subject.complete();
     }
@@ -133,6 +139,7 @@ export class GameStreamService implements OnModuleInit, OnModuleDestroy {
     if (this.streams.get(gameId) !== stream) return;
     stream.subscribers = Math.max(0, stream.subscribers - 1);
     if (stream.subscribers > 0) return;
+    clearTimeout(stream.primedTimer);
     this.streams.delete(gameId);
     stream.subject.complete();
   }
@@ -144,7 +151,9 @@ export class GameStreamService implements OnModuleInit, OnModuleDestroy {
         subject: new ReplaySubject<GameStreamUpdate>(1),
         latestSeq: -1,
         subscribers: 0,
+        primedTimer: setTimeout(() => this.forget(gameId), PRIMED_STREAM_TTL_MS),
       };
+      stream.primedTimer.unref();
       this.streams.set(gameId, stream);
     }
     return stream;

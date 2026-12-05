@@ -298,7 +298,7 @@ export class GamesService {
         actor: { kind: "system", id: "olb-api" },
         payload: { reason, finalScore: official },
       });
-      this.validateAppend(current, event);
+      this.validateAppend(current, event, true);
       return event;
     });
     this.metrics?.recordEventAppend();
@@ -621,7 +621,11 @@ export class GamesService {
    * Domain validation runs inside the store's append critical section, so the
    * state a rule sees is the log the event will actually extend.
    */
-  private validateAppend(events: readonly StoredEvent[], event: StoredEvent): void {
+  private validateAppend(
+    events: readonly StoredEvent[],
+    event: StoredEvent,
+    finishMismatchIsConflict = false,
+  ): void {
     const state = foldGame(events);
 
     // Contract validation covers inning/game endings, but not the lifecycle
@@ -638,7 +642,13 @@ export class GamesService {
 
     if (event.type === "game.end") {
       const payload = event.payload as { reason: unknown; finalScore?: unknown };
-      this.checkFinish(state, endReason(payload.reason), payload.finalScore, false, rulesFor(events));
+      this.checkFinish(
+        state,
+        endReason(payload.reason),
+        payload.finalScore,
+        finishMismatchIsConflict,
+        rulesFor(events),
+      );
     }
     const result = validateEvent(state, event as Event);
     if (!result.ok) throw new BadRequestException(result.errors.join(" "));
