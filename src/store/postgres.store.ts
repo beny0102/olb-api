@@ -129,12 +129,58 @@ export class PostgresEventStore implements EventStore {
     return rows[0] ? toRecord(rows[0]) : null;
   }
 
-  async listGames(): Promise<GameRecord[]> {
+  async listGames(options: { limit?: number; offset?: number } = {}): Promise<GameRecord[]> {
+    const limit = options.limit ?? null;
+    const offset = options.offset ?? 0;
     const { rows } = await this.pool.query<GameRow>(
       `SELECT id, home_team, away_team, scheduled_start, venue, created_at, seq, organization_id
-         FROM games ORDER BY created_at DESC LIMIT 100`,
+         FROM games ORDER BY created_at DESC, id DESC
+         LIMIT $1 OFFSET $2`,
+      [limit, offset],
     );
     return rows.map(toRecord);
+  }
+
+  async listAllGames(): Promise<GameRecord[]> {
+    const { rows } = await this.pool.query<GameRow>(
+      `SELECT id, home_team, away_team, scheduled_start, venue, created_at, seq, organization_id
+         FROM games ORDER BY created_at DESC, id DESC`,
+    );
+    return rows.map(toRecord);
+  }
+
+  async listGamesByOrganizations(
+    organizationIds: readonly string[],
+  ): Promise<GameRecord[]> {
+    if (organizationIds.length === 0) return [];
+    const { rows } = await this.pool.query<GameRow>(
+      `SELECT DISTINCT
+              g.id, g.home_team, g.away_team, g.scheduled_start, g.venue,
+              g.created_at, g.seq, g.organization_id
+         FROM games g
+         LEFT JOIN seasons s ON s.id = g.season_id
+         LEFT JOIN competitions c ON c.id = g.competition_id
+         LEFT JOIN seasons cs ON cs.id = c.season_id
+         LEFT JOIN team_seasons hts ON hts.id = g.home_team_season_id
+         LEFT JOIN seasons hs ON hs.id = hts.season_id
+         LEFT JOIN team_seasons ats ON ats.id = g.away_team_season_id
+         LEFT JOIN seasons asn ON asn.id = ats.season_id
+        WHERE g.organization_id = ANY($1::uuid[])
+           OR s.organization_id = ANY($1::uuid[])
+           OR cs.organization_id = ANY($1::uuid[])
+           OR hs.organization_id = ANY($1::uuid[])
+           OR asn.organization_id = ANY($1::uuid[])
+        ORDER BY g.created_at DESC, g.id DESC`,
+      [organizationIds],
+    );
+    return rows.map(toRecord);
+  }
+
+  async countGames(): Promise<number> {
+    const { rows } = await this.pool.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM games`,
+    );
+    return rows[0]?.count ?? 0;
   }
 
   async deleteGame(id: string): Promise<boolean> {
@@ -184,12 +230,25 @@ export class PostgresEventStore implements EventStore {
     }
   }
 
-  async listEvents(gameId: string, fromSeq: number): Promise<StoredEvent[]> {
+  async listEvents(
+    gameId: string,
+    fromSeq: number,
+    limit?: number,
+  ): Promise<StoredEvent[]> {
     const { rows } = await this.pool.query<{ body: StoredEvent }>(
-      `SELECT body FROM events WHERE game_id = $1 AND seq >= $2 ORDER BY seq ASC`,
-      [gameId, fromSeq],
+      `SELECT body FROM events WHERE game_id = $1 AND seq >= $2 ORDER BY seq ASC
+         LIMIT $3`,
+      [gameId, fromSeq, limit ?? null],
     );
     return rows.map((row) => row.body);
+  }
+
+  async countEvents(gameId: string, fromSeq = 0): Promise<number> {
+    const { rows } = await this.pool.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM events WHERE game_id = $1 AND seq >= $2`,
+      [gameId, fromSeq],
+    );
+    return rows[0]?.count ?? 0;
   }
 
   async findEventById(id: string): Promise<StoredEvent | null> {

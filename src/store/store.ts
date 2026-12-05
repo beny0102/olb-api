@@ -72,7 +72,19 @@ export interface EventStore {
   getGame(id: string): Promise<GameRecord | null>;
   /** Assigns an organization to an unclaimed legacy game. */
   claimGame(id: string, organizationId: string): Promise<GameRecord | null>;
-  listGames(): Promise<GameRecord[]>;
+  /** Recent games, newest first. No limit means every game. */
+  listGames(options?: { limit?: number; offset?: number }): Promise<GameRecord[]>;
+  /** Every game, newest first. Used by aggregates that must not be capped. */
+  listAllGames(): Promise<GameRecord[]>;
+  /**
+   * Games owned by any of the organizations, resolved through the league
+   * hierarchy (season, competition, team season) as well as the legacy
+   * `games.organization_id` column. Used by organization-scoped searches.
+   */
+  listGamesByOrganizations(
+    organizationIds: readonly string[],
+  ): Promise<GameRecord[]>;
+  countGames(): Promise<number>;
   /** Deletes a game with its events, proposals and summary. */
   deleteGame(id: string): Promise<boolean>;
 
@@ -86,7 +98,8 @@ export interface EventStore {
     build: (seq: number, events: readonly StoredEvent[]) => StoredEvent,
   ): Promise<StoredEvent>;
 
-  listEvents(gameId: string, fromSeq: number): Promise<StoredEvent[]>;
+  listEvents(gameId: string, fromSeq: number, limit?: number): Promise<StoredEvent[]>;
+  countEvents(gameId: string, fromSeq?: number): Promise<number>;
 
   /** Looks up one event by its client-visible id, across every game. */
   findEventById(id: string): Promise<StoredEvent | null>;

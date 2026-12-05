@@ -1,5 +1,5 @@
-import type pg from "pg";
 import { uuidv7 } from "../domain/uuid7.js";
+import { isConnectionSource, type Queryable } from "./queryable.js";
 import type {
   CompetitionInput,
   CompetitionRecord,
@@ -10,6 +10,7 @@ import type {
   LeagueStore,
   OrganizationInput,
   OrganizationRecord,
+  PageOptions,
   PlayerConsentInput,
   PlayerConsentRecord,
   PlayerInput,
@@ -309,10 +310,18 @@ const GAME_SELECT = `
 export class PostgresLeagueStore implements LeagueStore {
   readonly kind = "postgres" as const;
 
-  constructor(private readonly pool: pg.Pool) {}
+  /**
+   * `db` is the pool outside a transaction and one client inside it. The
+   * `transactional` flag prevents a nested `BEGIN` when a method that owns a
+   * transaction is called through `transaction()`.
+   */
+  constructor(
+    private readonly db: Queryable,
+    private readonly transactional = false,
+  ) {}
 
   async upsertOrganization(input: OrganizationInput): Promise<OrganizationRecord> {
-    const { rows } = await this.pool.query<OrganizationRow>(
+    const { rows } = await this.db.query<OrganizationRow>(
       `INSERT INTO organizations (id, name, slug, created_at)
        VALUES ($1, $2, $3, $4)
        ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, slug = EXCLUDED.slug
@@ -323,7 +332,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async upsertSeason(input: SeasonInput): Promise<SeasonRecord> {
-    const { rows } = await this.pool.query<SeasonRow>(
+    const { rows } = await this.db.query<SeasonRow>(
       `INSERT INTO seasons
          (id, organization_id, name, year, status, starts_on, ends_on)
        VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -350,7 +359,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async upsertCompetition(input: CompetitionInput): Promise<CompetitionRecord> {
-    const { rows } = await this.pool.query<CompetitionRow>(
+    const { rows } = await this.db.query<CompetitionRow>(
       `INSERT INTO competitions
          (id, season_id, parent_id, name, kind, level, sort_order)
        VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -376,7 +385,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async upsertTeam(input: TeamInput): Promise<TeamRecord> {
-    const { rows } = await this.pool.query<TeamRow>(
+    const { rows } = await this.db.query<TeamRow>(
       `INSERT INTO teams (id, organization_id, name, slug, abbreviation, created_at)
        VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (id) DO UPDATE SET
@@ -398,7 +407,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async upsertTeamSeason(input: TeamSeasonInput): Promise<TeamSeasonRecord> {
-    const { rows } = await this.pool.query<TeamSeasonRow>(
+    const { rows } = await this.db.query<TeamSeasonRow>(
       `WITH upsert AS (
          INSERT INTO team_seasons (id, team_id, season_id, competition_id, name, abbreviation)
          VALUES ($1, $2, $3, $4, $5, $6)
@@ -428,7 +437,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async upsertPlayer(input: PlayerInput): Promise<PlayerRecord> {
-    const { rows } = await this.pool.query<PlayerRow>(
+    const { rows } = await this.db.query<PlayerRow>(
       `INSERT INTO players (id, organization_id, first_name, last_name, name_public, created_at)
        VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (id) DO UPDATE SET
@@ -449,7 +458,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async upsertRosterEntry(input: RosterEntryInput): Promise<RosterEntryRecord> {
-    const { rows } = await this.pool.query<RosterEntryRow>(
+    const { rows } = await this.db.query<RosterEntryRow>(
       `WITH upsert AS (
          INSERT INTO roster_entries
            (id, team_season_id, player_id, jersey, primary_position,
@@ -486,7 +495,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async upsertGame(input: CreateLeagueGameInput): Promise<LeagueGameRecord> {
-    const { rows } = await this.pool.query<GameRow>(
+    const { rows } = await this.db.query<GameRow>(
       `WITH upsert AS (
          INSERT INTO games
            (id, home_team, away_team, scheduled_start, venue, created_at, seq,
@@ -539,7 +548,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async upsertGameSummary(input: GameSummaryInput): Promise<GameSummaryRecord> {
-    const { rows } = await this.pool.query<GameSummaryRow>(
+    const { rows } = await this.db.query<GameSummaryRow>(
       `INSERT INTO game_summaries
          (game_id, home_score, away_score, linescore, team_box, source, updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -565,7 +574,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async updateOrganization(input: OrganizationInput): Promise<OrganizationRecord | null> {
-    const { rows } = await this.pool.query<OrganizationRow>(
+    const { rows } = await this.db.query<OrganizationRow>(
       `UPDATE organizations SET name = $2, slug = $3 WHERE id = $1
        RETURNING id, name, slug, created_at`,
       [input.id, input.name, input.slug],
@@ -574,7 +583,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async updateSeason(input: SeasonInput): Promise<SeasonRecord | null> {
-    const { rows } = await this.pool.query<SeasonRow>(
+    const { rows } = await this.db.query<SeasonRow>(
       `UPDATE seasons SET name = $2, year = $3, status = $4,
                           starts_on = $5, ends_on = $6
         WHERE id = $1
@@ -586,7 +595,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async updateCompetition(input: CompetitionInput): Promise<CompetitionRecord | null> {
-    const { rows } = await this.pool.query<CompetitionRow>(
+    const { rows } = await this.db.query<CompetitionRow>(
       `UPDATE competitions SET parent_id = $2, name = $3, kind = $4,
                                level = $5, sort_order = $6
         WHERE id = $1
@@ -604,7 +613,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async updateTeam(input: TeamInput): Promise<TeamRecord | null> {
-    const { rows } = await this.pool.query<TeamRow>(
+    const { rows } = await this.db.query<TeamRow>(
       `UPDATE teams SET name = $2, slug = $3, abbreviation = $4 WHERE id = $1
        RETURNING id, organization_id, name, slug, abbreviation, created_at`,
       [input.id, input.name, input.slug, input.abbreviation],
@@ -613,7 +622,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async updateTeamSeason(input: TeamSeasonInput): Promise<TeamSeasonRecord | null> {
-    const { rows } = await this.pool.query<TeamSeasonRow>(
+    const { rows } = await this.db.query<TeamSeasonRow>(
       `WITH updated AS (
          UPDATE team_seasons
             SET competition_id = $2, name = $3, abbreviation = $4
@@ -631,7 +640,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async updatePlayer(input: PlayerInput): Promise<PlayerRecord | null> {
-    const { rows } = await this.pool.query<PlayerRow>(
+    const { rows } = await this.db.query<PlayerRow>(
       `UPDATE players SET first_name = $2, last_name = $3 WHERE id = $1
        RETURNING id, organization_id, first_name, last_name, name_public, created_at`,
       [input.id, input.firstName, input.lastName],
@@ -640,7 +649,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async updateRosterEntry(input: RosterEntryInput): Promise<RosterEntryRecord | null> {
-    const { rows } = await this.pool.query<RosterEntryRow>(
+    const { rows } = await this.db.query<RosterEntryRow>(
       `WITH updated AS (
          UPDATE roster_entries
             SET jersey = $2, primary_position = $3, eligibility_start = $4,
@@ -667,7 +676,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async updateGame(input: CreateLeagueGameInput): Promise<LeagueGameRecord | null> {
-    const { rows } = await this.pool.query<GameRow>(
+    const { rows } = await this.db.query<GameRow>(
       `WITH updated AS (
          UPDATE games
             SET home_team = $2, away_team = $3, scheduled_start = $4, venue = $5,
@@ -707,54 +716,63 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async deleteOrganization(id: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query(`DELETE FROM organizations WHERE id = $1`, [id]);
+    const { rowCount } = await this.db.query(`DELETE FROM organizations WHERE id = $1`, [id]);
     return (rowCount ?? 0) > 0;
   }
 
   async deleteSeason(id: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query(`DELETE FROM seasons WHERE id = $1`, [id]);
+    const { rowCount } = await this.db.query(`DELETE FROM seasons WHERE id = $1`, [id]);
     return (rowCount ?? 0) > 0;
   }
 
   async deleteCompetition(id: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query(`DELETE FROM competitions WHERE id = $1`, [id]);
+    const { rowCount } = await this.db.query(`DELETE FROM competitions WHERE id = $1`, [id]);
     return (rowCount ?? 0) > 0;
   }
 
   async deleteTeam(id: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query(`DELETE FROM teams WHERE id = $1`, [id]);
+    const { rowCount } = await this.db.query(`DELETE FROM teams WHERE id = $1`, [id]);
     return (rowCount ?? 0) > 0;
   }
 
   async deleteTeamSeason(id: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query(`DELETE FROM team_seasons WHERE id = $1`, [id]);
+    const { rowCount } = await this.db.query(`DELETE FROM team_seasons WHERE id = $1`, [id]);
     return (rowCount ?? 0) > 0;
   }
 
   async deletePlayer(id: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query(`DELETE FROM players WHERE id = $1`, [id]);
+    const { rowCount } = await this.db.query(`DELETE FROM players WHERE id = $1`, [id]);
     return (rowCount ?? 0) > 0;
   }
 
   async deleteRosterEntry(id: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query(`DELETE FROM roster_entries WHERE id = $1`, [id]);
+    const { rowCount } = await this.db.query(`DELETE FROM roster_entries WHERE id = $1`, [id]);
     return (rowCount ?? 0) > 0;
   }
 
   async deleteGame(id: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query(`DELETE FROM games WHERE id = $1`, [id]);
+    const { rowCount } = await this.db.query(`DELETE FROM games WHERE id = $1`, [id]);
     return (rowCount ?? 0) > 0;
   }
 
-  async listOrganizations(): Promise<OrganizationRecord[]> {
-    const { rows } = await this.pool.query<OrganizationRow>(
-      `SELECT id, name, slug, created_at FROM organizations ORDER BY name ASC, id ASC`,
+  async listOrganizations(page?: PageOptions): Promise<OrganizationRecord[]> {
+    const { rows } = await this.db.query<OrganizationRow>(
+      `SELECT id, name, slug, created_at FROM organizations
+        ORDER BY name ASC, id ASC LIMIT $1 OFFSET $2`,
+      [page?.limit ?? null, page?.offset ?? 0],
     );
     return rows.map(toOrganization);
   }
 
+  async countOrganizations(): Promise<number> {
+    const { rows } = await this.db.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM organizations`,
+    );
+    return rows[0]?.count ?? 0;
+  }
+
   async getSeason(id: string): Promise<SeasonRecord | null> {
-    const { rows } = await this.pool.query<SeasonRow>(
+    const { rows } = await this.db.query<SeasonRow>(
       `SELECT id, organization_id, name, year, status,
               starts_on::text AS starts_on, ends_on::text AS ends_on
          FROM seasons WHERE id = $1`,
@@ -763,23 +781,39 @@ export class PostgresLeagueStore implements LeagueStore {
     return rows[0] ? toSeason(rows[0]) : null;
   }
 
-  async listSeasons(organizationId?: string): Promise<SeasonRecord[]> {
+  async listSeasons(
+    organizationId?: string,
+    page?: PageOptions,
+  ): Promise<SeasonRecord[]> {
     const params: unknown[] = [];
     let query = `SELECT id, organization_id, name, year, status,
                         starts_on::text AS starts_on, ends_on::text AS ends_on
                    FROM seasons`;
     if (organizationId !== undefined) {
       params.push(organizationId);
-      query += ` WHERE organization_id = $1`;
+      query += ` WHERE organization_id = $${params.length}`;
     }
-    query += ` ORDER BY year DESC, name ASC, id ASC`;
+    params.push(page?.limit ?? null);
+    query += ` ORDER BY year DESC, name ASC, id ASC LIMIT $${params.length}`;
+    params.push(page?.offset ?? 0);
+    query += ` OFFSET $${params.length}`;
 
-    const { rows } = await this.pool.query<SeasonRow>(query, params);
+    const { rows } = await this.db.query<SeasonRow>(query, params);
     return rows.map(toSeason);
   }
 
+  async countSeasons(organizationId?: string): Promise<number> {
+    const { rows } = await this.db.query<{ count: number }>(
+      organizationId === undefined
+        ? `SELECT count(*)::int AS count FROM seasons`
+        : `SELECT count(*)::int AS count FROM seasons WHERE organization_id = $1`,
+      organizationId === undefined ? [] : [organizationId],
+    );
+    return rows[0]?.count ?? 0;
+  }
+
   async getCompetition(id: string): Promise<CompetitionRecord | null> {
-    const { rows } = await this.pool.query<CompetitionRow>(
+    const { rows } = await this.db.query<CompetitionRow>(
       `SELECT id, season_id, parent_id, name, kind, level, sort_order
          FROM competitions WHERE id = $1`,
       [id],
@@ -787,18 +821,29 @@ export class PostgresLeagueStore implements LeagueStore {
     return rows[0] ? toCompetition(rows[0]) : null;
   }
 
-  async listCompetitions(seasonId: string): Promise<CompetitionRecord[]> {
-    const { rows } = await this.pool.query<CompetitionRow>(
+  async listCompetitions(
+    seasonId: string,
+    page?: PageOptions,
+  ): Promise<CompetitionRecord[]> {
+    const { rows } = await this.db.query<CompetitionRow>(
       `SELECT id, season_id, parent_id, name, kind, level, sort_order
          FROM competitions WHERE season_id = $1
-        ORDER BY sort_order ASC, name ASC, id ASC`,
-      [seasonId],
+        ORDER BY sort_order ASC, name ASC, id ASC LIMIT $2 OFFSET $3`,
+      [seasonId, page?.limit ?? null, page?.offset ?? 0],
     );
     return rows.map(toCompetition);
   }
 
+  async countCompetitions(seasonId: string): Promise<number> {
+    const { rows } = await this.db.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM competitions WHERE season_id = $1`,
+      [seasonId],
+    );
+    return rows[0]?.count ?? 0;
+  }
+
   async getTeam(id: string): Promise<TeamRecord | null> {
-    const { rows } = await this.pool.query<TeamRow>(
+    const { rows } = await this.db.query<TeamRow>(
       `SELECT id, organization_id, name, slug, abbreviation, created_at
          FROM teams WHERE id = $1`,
       [id],
@@ -807,7 +852,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async getTeamBySlug(slug: string): Promise<TeamRecord | null> {
-    const { rows } = await this.pool.query<TeamRow>(
+    const { rows } = await this.db.query<TeamRow>(
       `SELECT id, organization_id, name, slug, abbreviation, created_at
          FROM teams WHERE slug = $1`,
       [slug],
@@ -815,29 +860,51 @@ export class PostgresLeagueStore implements LeagueStore {
     return rows[0] ? toTeam(rows[0]) : null;
   }
 
-  async listTeams(competitionId: string): Promise<TeamSeasonRecord[]> {
-    const { rows } = await this.pool.query<TeamSeasonRow>(
+  async listTeams(
+    competitionId: string,
+    page?: PageOptions,
+  ): Promise<TeamSeasonRecord[]> {
+    const { rows } = await this.db.query<TeamSeasonRow>(
       `${TEAM_SEASON_SELECT}
         WHERE ts.competition_id = $1
-        ORDER BY ts.name ASC, ts.id ASC`,
-      [competitionId],
+        ORDER BY ts.name ASC, ts.id ASC LIMIT $2 OFFSET $3`,
+      [competitionId, page?.limit ?? null, page?.offset ?? 0],
     );
     return rows.map(toTeamSeason);
   }
 
-  async listTeamsByOrganization(organizationId: string): Promise<TeamRecord[]> {
-    const { rows } = await this.pool.query<TeamRow>(
+  async countTeams(competitionId: string): Promise<number> {
+    const { rows } = await this.db.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM team_seasons WHERE competition_id = $1`,
+      [competitionId],
+    );
+    return rows[0]?.count ?? 0;
+  }
+
+  async listTeamsByOrganization(
+    organizationId: string,
+    page?: PageOptions,
+  ): Promise<TeamRecord[]> {
+    const { rows } = await this.db.query<TeamRow>(
       `SELECT id, organization_id, name, slug, abbreviation, created_at
          FROM teams
         WHERE organization_id = $1
-        ORDER BY name ASC, id ASC`,
-      [organizationId],
+        ORDER BY name ASC, id ASC LIMIT $2 OFFSET $3`,
+      [organizationId, page?.limit ?? null, page?.offset ?? 0],
     );
     return rows.map(toTeam);
   }
 
+  async countTeamsByOrganization(organizationId: string): Promise<number> {
+    const { rows } = await this.db.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM teams WHERE organization_id = $1`,
+      [organizationId],
+    );
+    return rows[0]?.count ?? 0;
+  }
+
   async listTeamSeasonsBySeason(seasonId: string): Promise<TeamSeasonRecord[]> {
-    const { rows } = await this.pool.query<TeamSeasonRow>(
+    const { rows } = await this.db.query<TeamSeasonRow>(
       `${TEAM_SEASON_SELECT}
         WHERE ts.season_id = $1
         ORDER BY ts.name ASC, ts.id ASC`,
@@ -847,7 +914,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async listTeamSeasonsByTeam(teamId: string): Promise<TeamSeasonRecord[]> {
-    const { rows } = await this.pool.query<TeamSeasonRow>(
+    const { rows } = await this.db.query<TeamSeasonRow>(
       `${TEAM_SEASON_SELECT}
         WHERE ts.team_id = $1
         ORDER BY ts.name ASC, ts.id ASC`,
@@ -857,7 +924,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async getTeamSeason(id: string): Promise<TeamSeasonRecord | null> {
-    const { rows } = await this.pool.query<TeamSeasonRow>(
+    const { rows } = await this.db.query<TeamSeasonRow>(
       `${TEAM_SEASON_SELECT} WHERE ts.id = $1`,
       [id],
     );
@@ -865,7 +932,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async getPlayer(id: string): Promise<PlayerRecord | null> {
-    const { rows } = await this.pool.query<PlayerRow>(
+    const { rows } = await this.db.query<PlayerRow>(
       `SELECT id, organization_id, first_name, last_name, name_public, created_at
          FROM players WHERE id = $1`,
       [id],
@@ -875,15 +942,24 @@ export class PostgresLeagueStore implements LeagueStore {
 
   async listPlayersByOrganization(
     organizationId: string,
+    page?: PageOptions,
   ): Promise<PlayerRecord[]> {
-    const { rows } = await this.pool.query<PlayerRow>(
+    const { rows } = await this.db.query<PlayerRow>(
       `SELECT id, organization_id, first_name, last_name, name_public, created_at
          FROM players
         WHERE organization_id = $1
-        ORDER BY last_name ASC, first_name ASC, id ASC`,
-      [organizationId],
+        ORDER BY last_name ASC, first_name ASC, id ASC LIMIT $2 OFFSET $3`,
+      [organizationId, page?.limit ?? null, page?.offset ?? 0],
     );
     return rows.map(toPlayer);
+  }
+
+  async countPlayersByOrganization(organizationId: string): Promise<number> {
+    const { rows } = await this.db.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM players WHERE organization_id = $1`,
+      [organizationId],
+    );
+    return rows[0]?.count ?? 0;
   }
 
   async findPlayerByName(
@@ -891,7 +967,7 @@ export class PostgresLeagueStore implements LeagueStore {
     firstName: string,
     lastName: string,
   ): Promise<PlayerRecord | null> {
-    const { rows } = await this.pool.query<PlayerRow>(
+    const { rows } = await this.db.query<PlayerRow>(
       `SELECT id, organization_id, first_name, last_name, name_public, created_at
          FROM players
         WHERE organization_id = $1
@@ -905,7 +981,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async getActiveNameConsent(playerId: string): Promise<PlayerConsentRecord | null> {
-    const { rows } = await this.pool.query<PlayerConsentRow>(
+    const { rows } = await this.db.query<PlayerConsentRow>(
       `SELECT id, player_id, scope, guardian_name, relationship,
               granted_at, revoked_at, recorded_by
          FROM player_consents
@@ -918,7 +994,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async listNameConsents(playerId: string): Promise<PlayerConsentRecord[]> {
-    const { rows } = await this.pool.query<PlayerConsentRow>(
+    const { rows } = await this.db.query<PlayerConsentRow>(
       `SELECT id, player_id, scope, guardian_name, relationship,
               granted_at, revoked_at, recorded_by
          FROM player_consents
@@ -930,7 +1006,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async clearGuardianData(playerId: string): Promise<number> {
-    const { rowCount } = await this.pool.query(
+    const { rowCount } = await this.db.query(
       `UPDATE player_consents
           SET guardian_name = '', relationship = NULL
         WHERE player_id = $1
@@ -942,10 +1018,8 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async createNameConsent(input: PlayerConsentInput): Promise<PlayerConsentRecord> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      const { rows } = await client.query<PlayerConsentRow>(
+    return this.inTransaction(async (db) => {
+      const { rows } = await db.query<PlayerConsentRow>(
         `INSERT INTO player_consents
            (id, player_id, scope, guardian_name, relationship, granted_at, revoked_at, recorded_by)
          VALUES ($1, $2, 'public_name', $3, $4, $5, NULL, $6)
@@ -960,44 +1034,30 @@ export class PostgresLeagueStore implements LeagueStore {
           input.recordedBy,
         ],
       );
-      await client.query("UPDATE players SET name_public = true WHERE id = $1", [
+      await db.query("UPDATE players SET name_public = true WHERE id = $1", [
         input.playerId,
       ]);
-      await client.query("COMMIT");
       return toPlayerConsent(rows[0]!);
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   async revokeNameConsents(playerId: string, revokedAt: string): Promise<number> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      const { rowCount } = await client.query(
+    return this.inTransaction(async (db) => {
+      const { rowCount } = await db.query(
         `UPDATE player_consents
             SET revoked_at = $2
           WHERE player_id = $1 AND scope = 'public_name' AND revoked_at IS NULL`,
         [playerId, revokedAt],
       );
-      await client.query("UPDATE players SET name_public = false WHERE id = $1", [
+      await db.query("UPDATE players SET name_public = false WHERE id = $1", [
         playerId,
       ]);
-      await client.query("COMMIT");
       return rowCount ?? 0;
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   async listRoster(teamSeasonId: string): Promise<RosterEntryRecord[]> {
-    const { rows } = await this.pool.query<RosterEntryRow>(
+    const { rows } = await this.db.query<RosterEntryRow>(
       `SELECT re.id, re.team_season_id, re.player_id, re.jersey, re.primary_position,
               re.eligibility_start::text AS eligibility_start,
               re.eligibility_end::text AS eligibility_end,
@@ -1014,7 +1074,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async listRosterByPlayer(playerId: string): Promise<RosterEntryRecord[]> {
-    const { rows } = await this.pool.query<RosterEntryRow>(
+    const { rows } = await this.db.query<RosterEntryRow>(
       `SELECT re.id, re.team_season_id, re.player_id, re.jersey, re.primary_position,
               re.eligibility_start::text AS eligibility_start,
               re.eligibility_end::text AS eligibility_end,
@@ -1029,7 +1089,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async getRosterEntry(id: string): Promise<RosterEntryRecord | null> {
-    const { rows } = await this.pool.query<RosterEntryRow>(
+    const { rows } = await this.db.query<RosterEntryRow>(
       `SELECT re.id, re.team_season_id, re.player_id, re.jersey, re.primary_position,
               re.eligibility_start::text AS eligibility_start,
               re.eligibility_end::text AS eligibility_end,
@@ -1043,28 +1103,46 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async deleteRosterEntriesByPlayer(playerId: string): Promise<number> {
-    const { rowCount } = await this.pool.query(
+    const { rowCount } = await this.db.query(
       `DELETE FROM roster_entries WHERE player_id = $1`,
       [playerId],
     );
     return rowCount ?? 0;
   }
 
-  async listGames(seasonId: string, competitionId?: string): Promise<LeagueGameRecord[]> {
+  async listGames(
+    seasonId: string,
+    competitionId?: string,
+    page?: PageOptions,
+  ): Promise<LeagueGameRecord[]> {
     const params: unknown[] = [seasonId];
     let query = `${GAME_SELECT} WHERE g.season_id = $1`;
     if (competitionId !== undefined) {
       params.push(competitionId);
-      query += ` AND g.competition_id = $2`;
+      query += ` AND g.competition_id = $${params.length}`;
     }
-    query += ` ORDER BY g.scheduled_start ASC NULLS LAST, g.id ASC`;
+    params.push(page?.limit ?? null);
+    query += ` ORDER BY g.scheduled_start ASC NULLS LAST, g.id ASC LIMIT $${params.length}`;
+    params.push(page?.offset ?? 0);
+    query += ` OFFSET $${params.length}`;
 
-    const { rows } = await this.pool.query<GameRow>(query, params);
+    const { rows } = await this.db.query<GameRow>(query, params);
     return rows.map(toGame);
   }
 
+  async countGames(seasonId: string, competitionId?: string): Promise<number> {
+    const params: unknown[] = [seasonId];
+    let query = `SELECT count(*)::int AS count FROM games WHERE season_id = $1`;
+    if (competitionId !== undefined) {
+      params.push(competitionId);
+      query += ` AND competition_id = $${params.length}`;
+    }
+    const { rows } = await this.db.query<{ count: number }>(query, params);
+    return rows[0]?.count ?? 0;
+  }
+
   async listGamesByTeamSeason(teamSeasonId: string): Promise<LeagueGameRecord[]> {
-    const { rows } = await this.pool.query<GameRow>(
+    const { rows } = await this.db.query<GameRow>(
       `${GAME_SELECT}
         WHERE g.home_team_season_id = $1 OR g.away_team_season_id = $1
         ORDER BY g.scheduled_start ASC NULLS LAST, g.id ASC`,
@@ -1074,7 +1152,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async getGameSummary(gameId: string): Promise<GameSummaryRecord | null> {
-    const { rows } = await this.pool.query<GameSummaryRow>(
+    const { rows } = await this.db.query<GameSummaryRow>(
       `SELECT game_id, home_score, away_score, linescore, team_box, source, updated_at
          FROM game_summaries WHERE game_id = $1`,
       [gameId],
@@ -1083,7 +1161,7 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async getGame(id: string): Promise<LeagueGameRecord | null> {
-    const { rows } = await this.pool.query<GameRow>(`${GAME_SELECT} WHERE g.id = $1`, [id]);
+    const { rows } = await this.db.query<GameRow>(`${GAME_SELECT} WHERE g.id = $1`, [id]);
     return rows[0] ? toGame(rows[0]) : null;
   }
 
@@ -1095,10 +1173,8 @@ export class PostgresLeagueStore implements LeagueStore {
       unchanged: 0,
       rows: [],
     };
-    const client = await this.pool.connect();
 
-    try {
-      if (!input.dryRun) await client.query("BEGIN");
+    const run = async (client: Queryable): Promise<RosterImportResult> => {
       const now = new Date().toISOString();
 
       for (const row of input.rows) {
@@ -1212,18 +1288,14 @@ export class PostgresLeagueStore implements LeagueStore {
         });
       }
 
-      if (!input.dryRun) await client.query("COMMIT");
       return result;
-    } catch (error) {
-      if (!input.dryRun) await client.query("ROLLBACK").catch(() => undefined);
-      throw error;
-    } finally {
-      client.release();
-    }
+    };
+
+    return input.dryRun ? run(this.db) : this.inTransaction(run);
   }
 
   async archiveActiveSeasons(organizationId: string, keepId?: string): Promise<number> {
-    const { rowCount } = await this.pool.query(
+    const { rowCount } = await this.db.query(
       `UPDATE seasons SET status = 'archived'
         WHERE organization_id = $1
           AND status = 'active'
@@ -1234,12 +1306,24 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async transaction<T>(fn: (store: LeagueStore) => Promise<T>): Promise<T> {
-    const client = await this.pool.connect();
+    if (this.transactional) return fn(this);
+    return this.inTransaction(async (db) => fn(new PostgresLeagueStore(db, true)));
+  }
 
+  /**
+   * Runs `fn` on one client inside a transaction. A store that is already
+   * scoped to a transaction reuses it instead of opening a nested `BEGIN`,
+   * which Postgres would reject and which would silently split the writes.
+   */
+  private async inTransaction<T>(fn: (db: Queryable) => Promise<T>): Promise<T> {
+    if (this.transactional) return fn(this.db);
+    if (!isConnectionSource(this.db)) {
+      throw new Error("PostgresLeagueStore.transaction requires a connection pool");
+    }
+    const client = await this.db.connect();
     try {
       await client.query("BEGIN");
-      const scoped = new PostgresLeagueStore(client as unknown as pg.Pool);
-      const result = await fn(scoped);
+      const result = await fn(client);
       await client.query("COMMIT");
       return result;
     } catch (error) {
@@ -1251,6 +1335,6 @@ export class PostgresLeagueStore implements LeagueStore {
   }
 
   async ping(): Promise<void> {
-    await this.pool.query("SELECT 1");
+    await this.db.query("SELECT 1");
   }
 }

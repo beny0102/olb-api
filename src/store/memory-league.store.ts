@@ -1,5 +1,6 @@
 import { Injectable } from "@nestjs/common";
 import { uuidv7 } from "../domain/uuid7.js";
+import { UniqueViolationError } from "./errors.js";
 import type {
   CompetitionInput,
   CompetitionRecord,
@@ -10,6 +11,7 @@ import type {
   LeagueStore,
   OrganizationInput,
   OrganizationRecord,
+  PageOptions,
   PlayerConsentInput,
   PlayerConsentRecord,
   PlayerInput,
@@ -30,6 +32,24 @@ import type {
 
 function compareText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function pageRows<T>(rows: T[], page?: PageOptions): T[] {
+  if (page === undefined) return rows;
+  const offset = page.offset ?? 0;
+  return page.limit === undefined
+    ? rows.slice(offset)
+    : rows.slice(offset, offset + page.limit);
+}
+
+function assertNaturalKeyFree(
+  existing: { id: string } | undefined,
+  inputId: string,
+  message: string,
+): void {
+  if (existing && existing.id !== inputId) {
+    throw new UniqueViolationError(message);
+  }
 }
 
 function cloneMap<K, V extends object>(source: Map<K, V>): Map<K, V> {
@@ -89,7 +109,8 @@ export class MemoryLeagueStore implements LeagueStore {
 
   async upsertOrganization(input: OrganizationInput): Promise<OrganizationRecord> {
     const existing = [...this.organizations.values()].find((row) => row.slug === input.slug);
-    const record: OrganizationRecord = { ...input, id: existing?.id ?? input.id };
+    assertNaturalKeyFree(existing, input.id, `organization slug ${input.slug} already exists`);
+    const record: OrganizationRecord = { ...input };
     this.organizations.set(record.id, record);
     return { ...record };
   }
@@ -98,7 +119,12 @@ export class MemoryLeagueStore implements LeagueStore {
     const existing = [...this.seasons.values()].find(
       (row) => row.organizationId === input.organizationId && row.year === input.year,
     );
-    const record: SeasonRecord = { ...input, id: existing?.id ?? input.id };
+    assertNaturalKeyFree(
+      existing,
+      input.id,
+      `season ${input.year} already exists for this organization`,
+    );
+    const record: SeasonRecord = { ...input };
     this.seasons.set(record.id, record);
     return { ...record };
   }
@@ -111,7 +137,8 @@ export class MemoryLeagueStore implements LeagueStore {
 
   async upsertTeam(input: TeamInput): Promise<TeamRecord> {
     const existing = [...this.teams.values()].find((row) => row.slug === input.slug);
-    const record: TeamRecord = { ...input, id: existing?.id ?? input.id };
+    assertNaturalKeyFree(existing, input.id, `team slug ${input.slug} already exists`);
+    const record: TeamRecord = { ...input };
     this.teams.set(record.id, record);
     return { ...record };
   }
@@ -120,7 +147,20 @@ export class MemoryLeagueStore implements LeagueStore {
     const existing = [...this.teamSeasons.values()].find(
       (row) => row.teamId === input.teamId && row.seasonId === input.seasonId,
     );
-    const record: TeamSeasonInput = { ...input, id: existing?.id ?? input.id };
+    assertNaturalKeyFree(
+      existing,
+      input.id,
+      "this team already has a team season in the season",
+    );
+    const sameName = [...this.teamSeasons.values()].find(
+      (row) => row.seasonId === input.seasonId && row.name === input.name,
+    );
+    assertNaturalKeyFree(
+      sameName,
+      input.id,
+      `team season name ${input.name} already exists in this season`,
+    );
+    const record: TeamSeasonInput = { ...input };
     this.teamSeasons.set(record.id, record);
     return this.enrichTeamSeason(record);
   }
@@ -157,6 +197,10 @@ export class MemoryLeagueStore implements LeagueStore {
 
   async updateOrganization(input: OrganizationInput): Promise<OrganizationRecord | null> {
     if (!this.organizations.has(input.id)) return null;
+    const existing = [...this.organizations.values()].find(
+      (row) => row.id !== input.id && row.slug === input.slug,
+    );
+    assertNaturalKeyFree(existing, input.id, `organization slug ${input.slug} already exists`);
     const record: OrganizationRecord = { ...input };
     this.organizations.set(record.id, record);
     return { ...record };
@@ -164,6 +208,17 @@ export class MemoryLeagueStore implements LeagueStore {
 
   async updateSeason(input: SeasonInput): Promise<SeasonRecord | null> {
     if (!this.seasons.has(input.id)) return null;
+    const existing = [...this.seasons.values()].find(
+      (row) =>
+        row.id !== input.id &&
+        row.organizationId === input.organizationId &&
+        row.year === input.year,
+    );
+    assertNaturalKeyFree(
+      existing,
+      input.id,
+      `season ${input.year} already exists for this organization`,
+    );
     const record: SeasonRecord = { ...input };
     this.seasons.set(record.id, record);
     return { ...record };
@@ -178,6 +233,10 @@ export class MemoryLeagueStore implements LeagueStore {
 
   async updateTeam(input: TeamInput): Promise<TeamRecord | null> {
     if (!this.teams.has(input.id)) return null;
+    const existing = [...this.teams.values()].find(
+      (row) => row.id !== input.id && row.slug === input.slug,
+    );
+    assertNaturalKeyFree(existing, input.id, `team slug ${input.slug} already exists`);
     const record: TeamRecord = { ...input };
     this.teams.set(record.id, record);
     return { ...record };
@@ -185,6 +244,26 @@ export class MemoryLeagueStore implements LeagueStore {
 
   async updateTeamSeason(input: TeamSeasonInput): Promise<TeamSeasonRecord | null> {
     if (!this.teamSeasons.has(input.id)) return null;
+    const sameTeam = [...this.teamSeasons.values()].find(
+      (row) =>
+        row.id !== input.id &&
+        row.teamId === input.teamId &&
+        row.seasonId === input.seasonId,
+    );
+    assertNaturalKeyFree(
+      sameTeam,
+      input.id,
+      "this team already has a team season in the season",
+    );
+    const sameName = [...this.teamSeasons.values()].find(
+      (row) =>
+        row.id !== input.id && row.seasonId === input.seasonId && row.name === input.name,
+    );
+    assertNaturalKeyFree(
+      sameName,
+      input.id,
+      `team season name ${input.name} already exists in this season`,
+    );
     const record: TeamSeasonInput = { ...input };
     this.teamSeasons.set(record.id, record);
     return this.enrichTeamSeason(record);
@@ -248,10 +327,15 @@ export class MemoryLeagueStore implements LeagueStore {
     return this.games.delete(id);
   }
 
-  async listOrganizations(): Promise<OrganizationRecord[]> {
-    return [...this.organizations.values()]
+  async listOrganizations(page?: PageOptions): Promise<OrganizationRecord[]> {
+    const rows = [...this.organizations.values()]
       .sort((a, b) => compareText(a.name, b.name) || compareText(a.id, b.id))
       .map((record) => ({ ...record }));
+    return pageRows(rows, page);
+  }
+
+  async countOrganizations(): Promise<number> {
+    return this.organizations.size;
   }
 
   async getSeason(id: string): Promise<SeasonRecord | null> {
@@ -259,11 +343,21 @@ export class MemoryLeagueStore implements LeagueStore {
     return record ? { ...record } : null;
   }
 
-  async listSeasons(organizationId?: string): Promise<SeasonRecord[]> {
-    return [...this.seasons.values()]
+  async listSeasons(
+    organizationId?: string,
+    page?: PageOptions,
+  ): Promise<SeasonRecord[]> {
+    const rows = [...this.seasons.values()]
       .filter((row) => organizationId === undefined || row.organizationId === organizationId)
       .sort((a, b) => b.year - a.year || compareText(a.name, b.name) || compareText(a.id, b.id))
       .map((record) => ({ ...record }));
+    return pageRows(rows, page);
+  }
+
+  async countSeasons(organizationId?: string): Promise<number> {
+    return [...this.seasons.values()].filter(
+      (row) => organizationId === undefined || row.organizationId === organizationId,
+    ).length;
   }
 
   async getCompetition(id: string): Promise<CompetitionRecord | null> {
@@ -271,14 +365,23 @@ export class MemoryLeagueStore implements LeagueStore {
     return record ? { ...record } : null;
   }
 
-  async listCompetitions(seasonId: string): Promise<CompetitionRecord[]> {
-    return [...this.competitions.values()]
+  async listCompetitions(
+    seasonId: string,
+    page?: PageOptions,
+  ): Promise<CompetitionRecord[]> {
+    const rows = [...this.competitions.values()]
       .filter((row) => row.seasonId === seasonId)
       .sort(
         (a, b) =>
           a.sortOrder - b.sortOrder || compareText(a.name, b.name) || compareText(a.id, b.id),
       )
       .map((record) => ({ ...record }));
+    return pageRows(rows, page);
+  }
+
+  async countCompetitions(seasonId: string): Promise<number> {
+    return [...this.competitions.values()].filter((row) => row.seasonId === seasonId)
+      .length;
   }
 
   async getTeam(id: string): Promise<TeamRecord | null> {
@@ -291,18 +394,38 @@ export class MemoryLeagueStore implements LeagueStore {
     return record ? { ...record } : null;
   }
 
-  async listTeams(competitionId: string): Promise<TeamSeasonRecord[]> {
-    return [...this.teamSeasons.values()]
+  async listTeams(
+    competitionId: string,
+    page?: PageOptions,
+  ): Promise<TeamSeasonRecord[]> {
+    const rows = [...this.teamSeasons.values()]
       .filter((row) => row.competitionId === competitionId)
       .map((row) => this.enrichTeamSeason(row))
       .sort((a, b) => compareText(a.name, b.name) || compareText(a.id, b.id));
+    return pageRows(rows, page);
   }
 
-  async listTeamsByOrganization(organizationId: string): Promise<TeamRecord[]> {
-    return [...this.teams.values()]
+  async countTeams(competitionId: string): Promise<number> {
+    return [...this.teamSeasons.values()].filter(
+      (row) => row.competitionId === competitionId,
+    ).length;
+  }
+
+  async listTeamsByOrganization(
+    organizationId: string,
+    page?: PageOptions,
+  ): Promise<TeamRecord[]> {
+    const rows = [...this.teams.values()]
       .filter((row) => row.organizationId === organizationId)
       .sort((a, b) => compareText(a.name, b.name) || compareText(a.id, b.id))
       .map((record) => ({ ...record }));
+    return pageRows(rows, page);
+  }
+
+  async countTeamsByOrganization(organizationId: string): Promise<number> {
+    return [...this.teams.values()].filter(
+      (row) => row.organizationId === organizationId,
+    ).length;
   }
 
   async listTeamSeasonsBySeason(seasonId: string): Promise<TeamSeasonRecord[]> {
@@ -345,8 +468,11 @@ export class MemoryLeagueStore implements LeagueStore {
     return record ? { ...record } : null;
   }
 
-  async listPlayersByOrganization(organizationId: string): Promise<PlayerRecord[]> {
-    return [...this.players.values()]
+  async listPlayersByOrganization(
+    organizationId: string,
+    page?: PageOptions,
+  ): Promise<PlayerRecord[]> {
+    const rows = [...this.players.values()]
       .filter((row) => row.organizationId === organizationId)
       .sort(
         (a, b) =>
@@ -355,6 +481,13 @@ export class MemoryLeagueStore implements LeagueStore {
           compareText(a.id, b.id),
       )
       .map((record) => ({ ...record }));
+    return pageRows(rows, page);
+  }
+
+  async countPlayersByOrganization(organizationId: string): Promise<number> {
+    return [...this.players.values()].filter(
+      (row) => row.organizationId === organizationId,
+    ).length;
   }
 
   async getActiveNameConsent(playerId: string): Promise<PlayerConsentRecord | null> {
@@ -456,8 +589,12 @@ export class MemoryLeagueStore implements LeagueStore {
     return deleted;
   }
 
-  async listGames(seasonId: string, competitionId?: string): Promise<LeagueGameRecord[]> {
-    return [...this.games.values()]
+  async listGames(
+    seasonId: string,
+    competitionId?: string,
+    page?: PageOptions,
+  ): Promise<LeagueGameRecord[]> {
+    const rows = [...this.games.values()]
       .filter(
         (row) =>
           row.seasonId === seasonId &&
@@ -469,6 +606,15 @@ export class MemoryLeagueStore implements LeagueStore {
           compareText(a.id, b.id),
       )
       .map((record) => this.enrichGame(record));
+    return pageRows(rows, page);
+  }
+
+  async countGames(seasonId: string, competitionId?: string): Promise<number> {
+    return [...this.games.values()].filter(
+      (row) =>
+        row.seasonId === seasonId &&
+        (competitionId === undefined || row.competitionId === competitionId),
+    ).length;
   }
 
   async listGamesByTeamSeason(teamSeasonId: string): Promise<LeagueGameRecord[]> {

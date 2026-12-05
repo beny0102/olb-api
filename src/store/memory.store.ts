@@ -1,7 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import type { StoredEvent } from "@olb/contract/domain";
 import { uuidv7 } from "../domain/uuid7.js";
-import { GameNotFoundError } from "./errors.js";
+import { GameNotFoundError, UniqueViolationError } from "./errors.js";
 import type {
   CreateEventRedactionInput,
   CreateGameInput,
@@ -31,6 +31,9 @@ export class MemoryEventStore implements EventStore {
   private readonly redactions = new Map<string, EventRedactionRecord>();
 
   async createGame(input: CreateGameInput): Promise<GameRecord> {
+    if (this.games.has(input.id)) {
+      throw new UniqueViolationError(`game ${input.id} already exists`);
+    }
     const record: GameRecord = {
       ...input,
       organizationId: input.organizationId ?? null,
@@ -53,10 +56,33 @@ export class MemoryEventStore implements EventStore {
     return { ...record };
   }
 
-  async listGames(): Promise<GameRecord[]> {
-    return [...this.games.values()]
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+  async listGames(
+    options: { limit?: number; offset?: number } = {},
+  ): Promise<GameRecord[]> {
+    const offset = options.offset ?? 0;
+    const all = [...this.games.values()]
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
       .map((record) => ({ ...record }));
+    return options.limit === undefined
+      ? all.slice(offset)
+      : all.slice(offset, offset + options.limit);
+  }
+
+  async listAllGames(): Promise<GameRecord[]> {
+    return this.listGames();
+  }
+
+  async listGamesByOrganizations(
+    organizationIds: readonly string[],
+  ): Promise<GameRecord[]> {
+    const ids = new Set(organizationIds);
+    return (await this.listGames()).filter(
+      (game) => game.organizationId !== null && ids.has(game.organizationId),
+    );
+  }
+
+  async countGames(): Promise<number> {
+    return this.games.size;
   }
 
   async deleteGame(id: string): Promise<boolean> {
@@ -92,8 +118,17 @@ export class MemoryEventStore implements EventStore {
     return run;
   }
 
-  async listEvents(gameId: string, fromSeq: number): Promise<StoredEvent[]> {
-    return (this.events.get(gameId) ?? []).filter((event) => event.seq >= fromSeq);
+  async listEvents(
+    gameId: string,
+    fromSeq: number,
+    limit?: number,
+  ): Promise<StoredEvent[]> {
+    const events = (this.events.get(gameId) ?? []).filter((event) => event.seq >= fromSeq);
+    return limit === undefined ? events : events.slice(0, limit);
+  }
+
+  async countEvents(gameId: string, fromSeq = 0): Promise<number> {
+    return (this.events.get(gameId) ?? []).filter((event) => event.seq >= fromSeq).length;
   }
 
   async findEventById(id: string): Promise<StoredEvent | null> {

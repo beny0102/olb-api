@@ -4,6 +4,12 @@ export type RosterStatus = "active" | "inactive";
 export type GameCoverage = "full" | "summary" | "external";
 export type GameDataSource = "official" | "team_report" | "import" | "external";
 
+/** Optional page window for list reads; omitted limit returns everything. */
+export interface PageOptions {
+  limit?: number;
+  offset?: number;
+}
+
 export interface OrganizationInput {
   id: string;
   name: string;
@@ -231,21 +237,30 @@ export interface LeagueStore {
   deleteRosterEntry(id: string): Promise<boolean>;
   deleteGame(id: string): Promise<boolean>;
 
-  listOrganizations(): Promise<OrganizationRecord[]>;
+  listOrganizations(page?: PageOptions): Promise<OrganizationRecord[]>;
+  countOrganizations(): Promise<number>;
   getSeason(id: string): Promise<SeasonRecord | null>;
-  listSeasons(organizationId?: string): Promise<SeasonRecord[]>;
+  listSeasons(organizationId?: string, page?: PageOptions): Promise<SeasonRecord[]>;
+  countSeasons(organizationId?: string): Promise<number>;
   getCompetition(id: string): Promise<CompetitionRecord | null>;
-  listCompetitions(seasonId: string): Promise<CompetitionRecord[]>;
+  listCompetitions(seasonId: string, page?: PageOptions): Promise<CompetitionRecord[]>;
+  countCompetitions(seasonId: string): Promise<number>;
   getTeam(id: string): Promise<TeamRecord | null>;
   getTeamBySlug(slug: string): Promise<TeamRecord | null>;
-  listTeams(competitionId: string): Promise<TeamSeasonRecord[]>;
-  listTeamsByOrganization(organizationId: string): Promise<TeamRecord[]>;
+  listTeams(competitionId: string, page?: PageOptions): Promise<TeamSeasonRecord[]>;
+  countTeams(competitionId: string): Promise<number>;
+  listTeamsByOrganization(organizationId: string, page?: PageOptions): Promise<TeamRecord[]>;
+  countTeamsByOrganization(organizationId: string): Promise<number>;
   listTeamSeasonsBySeason(seasonId: string): Promise<TeamSeasonRecord[]>;
   listTeamSeasonsByTeam(teamId: string): Promise<TeamSeasonRecord[]>;
   getTeamSeason(id: string): Promise<TeamSeasonRecord | null>;
   getPlayer(id: string): Promise<PlayerRecord | null>;
   /** All players of the organization, ordered by last name then first name. */
-  listPlayersByOrganization(organizationId: string): Promise<PlayerRecord[]>;
+  listPlayersByOrganization(
+    organizationId: string,
+    page?: PageOptions,
+  ): Promise<PlayerRecord[]>;
+  countPlayersByOrganization(organizationId: string): Promise<number>;
   getActiveNameConsent(playerId: string): Promise<PlayerConsentRecord | null>;
   /** Every consent record of a player, active or revoked, newest first. */
   listNameConsents(playerId: string): Promise<PlayerConsentRecord[]>;
@@ -264,7 +279,12 @@ export interface LeagueStore {
   deleteRosterEntriesByPlayer(playerId: string): Promise<number>;
   /** Archives every active season of an organization except `keepId`. */
   archiveActiveSeasons(organizationId: string, keepId?: string): Promise<number>;
-  listGames(seasonId: string, competitionId?: string): Promise<LeagueGameRecord[]>;
+  listGames(
+    seasonId: string,
+    competitionId?: string,
+    page?: PageOptions,
+  ): Promise<LeagueGameRecord[]>;
+  countGames(seasonId: string, competitionId?: string): Promise<number>;
   listGamesByTeamSeason(teamSeasonId: string): Promise<LeagueGameRecord[]>;
   getGame(id: string): Promise<LeagueGameRecord | null>;
   getGameSummary(gameId: string): Promise<GameSummaryRecord | null>;
