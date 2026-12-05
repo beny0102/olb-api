@@ -13,6 +13,7 @@ export const AUDIT_ACTIONS = [
   "event.purge",
   "event.redact",
   "export.identified",
+  "search.free_text",
   "guardian.erase",
   "player.delete",
   "player.force_delete",
@@ -45,6 +46,7 @@ export interface AuditLogStore {
    * store never has to know about roles or memberships.
    */
   list(organizationIds: readonly string[], limit: number, offset: number): Promise<AuditEntryRecord[]>;
+  count(organizationIds: readonly string[]): Promise<number>;
 }
 
 export function isAuditAction(value: unknown): value is AuditAction {
@@ -70,6 +72,14 @@ export class MemoryAuditStore implements AuditLogStore {
       .sort(compareEntries)
       .slice(offset, offset + limit)
       .map(cloneEntry);
+  }
+
+  async count(organizationIds: readonly string[]): Promise<number> {
+    if (organizationIds.length === 0) return 0;
+    const allowed = new Set(organizationIds);
+    return this.entries.filter(
+      (entry) => entry.organizationId !== null && allowed.has(entry.organizationId),
+    ).length;
   }
 }
 
@@ -128,6 +138,17 @@ export class PostgresAuditStore implements AuditLogStore {
       targetId: row.target_id,
       metadata: row.metadata,
     }));
+  }
+
+  async count(organizationIds: readonly string[]): Promise<number> {
+    if (organizationIds.length === 0) return 0;
+    const { rows } = await this.db.query<{ total: string }>(
+      `SELECT COUNT(*)::text AS total
+         FROM audit_log
+        WHERE organization_id = ANY($1::uuid[])`,
+      [organizationIds],
+    );
+    return Number(rows[0]?.total ?? 0);
   }
 }
 

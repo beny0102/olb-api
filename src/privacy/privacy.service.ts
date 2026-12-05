@@ -2,6 +2,8 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Inject,
   Injectable,
   NotFoundException,
@@ -27,6 +29,8 @@ import {
 const MAX_SEARCH_RESULTS = 100;
 const MAX_SNIPPET = 160;
 const MAX_FIELDS_PER_REQUEST = 50;
+const SEARCH_WINDOW_MS = 60_000;
+const SEARCH_WINDOW_LIMIT = 30;
 
 export interface CreateRedactionBody {
   fields: string[];
@@ -44,6 +48,8 @@ export interface FreeTextHit {
 
 @Injectable()
 export class PrivacyService {
+  private readonly searchWindows = new Map<string, { count: number; resetAt: number }>();
+
   constructor(
     @Inject(EVENT_STORE) private readonly events: EventStore,
     private readonly access: GameAccessService,
@@ -103,25 +109,32 @@ export class PrivacyService {
 
     const createdAt = new Date().toISOString();
     try {
-      const redactions = await this.events.createRedactions(
-        fields.map((fieldPath) => ({
-          eventId,
-          gameId,
-          fieldPath,
-          reason,
-          actorUserId: auth.user.id,
-          createdAt,
-        })),
-      );
-      await this.audit.record({
-        actorUserId: auth.user.id,
-        organizationId,
-        action: "event.redact",
-        targetType: "event",
-        targetId: eventId,
-        metadata: { gameId, fields: fields.join(",") },
+      // The redaction rows and their audit entry commit together: a failed
+      // audit write must not leave a silently unlogged redaction behind.
+      return await this.events.transaction(async (store, context) => {
+        const redactions = await store.createRedactions(
+          fields.map((fieldPath) => ({
+            eventId,
+            gameId,
+            fieldPath,
+            reason,
+            actorUserId: auth.user.id,
+            createdAt,
+          })),
+        );
+        await this.audit.record(
+          {
+            actorUserId: auth.user.id,
+            organizationId,
+            action: "event.redact",
+            targetType: "event",
+            targetId: eventId,
+            metadata: { gameId, fields: fields.join(",") },
+          },
+          context.audit ?? undefined,
+        );
+        return redactions;
       });
-      return redactions;
     } catch (error) {
       if (isUniqueViolation(error)) {
         throw new ConflictException("one of the fields is already redacted");
@@ -141,7 +154,12 @@ export class PrivacyService {
     };
   }
 
-  async searchFreeText(auth: AuthContext, query: unknown): Promise<FreeTextHit[]> {
+  async searchFreeText(
+    auth: AuthContext,
+    query: unknown,
+    limit = MAX_SEARCH_RESULTS,
+    offset = 0,
+  ): Promise<FreeTextHit[]> {
     if (typeof query !== "string") {
       throw new BadRequestException("q must be a string of at least 2 characters");
     }
@@ -149,49 +167,79 @@ export class PrivacyService {
     if (needle.length < 2) {
       throw new BadRequestException("q must be a string of at least 2 characters");
     }
+    const safeLimit = Math.min(MAX_SEARCH_RESULTS, Math.max(1, Math.trunc(limit)));
+    const safeOffset = Math.max(0, Math.trunc(offset));
+    this.consumeSearch(auth.user.id);
 
-    const organizationIds = new Set(
-      await this.access.organizationIdsForRole(auth, "org_admin"),
-    );
-    if (organizationIds.size === 0) {
+    const organizationIds = [
+      ...new Set(await this.access.organizationIdsForRole(auth, "org_admin")),
+    ];
+    if (organizationIds.length === 0) {
       throw new ForbiddenException("organization admin role required");
     }
 
+    const candidateLimit = safeOffset + MAX_SEARCH_RESULTS;
+    const matches = await this.events.searchPrivateEvents(
+      organizationIds,
+      needle,
+      candidateLimit,
+    );
     const hits: FreeTextHit[] = [];
-    const games = await this.events.listGamesByOrganizations([...organizationIds]);
-    for (const game of games) {
-      if (hits.length >= MAX_SEARCH_RESULTS) break;
-
-      const [events, redactions] = await Promise.all([
-        this.events.listEvents(game.id, 0),
-        this.events.listRedactions(game.id),
-      ]);
-      const redacted = new Set(
-        redactions.map((record) => `${record.eventId}\u0000${record.fieldPath}`),
-      );
-
-      for (const event of events) {
-        for (const field of freeTextFields(event.type)) {
-          if (redacted.has(`${event.id}\u0000${field}`)) continue;
-          for (const value of readFreeText(event, field)) {
-            const index = value.toLowerCase().indexOf(needle);
-            if (index < 0) continue;
-            hits.push({
-              gameId: game.id,
-              eventId: event.id,
-              seq: event.seq,
-              type: event.type,
-              field,
-              snippet: snippet(value, index),
-            });
-            if (hits.length >= MAX_SEARCH_RESULTS) break;
-          }
-          if (hits.length >= MAX_SEARCH_RESULTS) break;
+    for (const match of matches) {
+      const redacted = new Set(match.redactedFields);
+      for (const field of freeTextFields(match.event.type)) {
+        if (redacted.has(field)) continue;
+        for (const value of readFreeText(match.event, field)) {
+          const index = value.toLowerCase().indexOf(needle);
+          if (index < 0) continue;
+          hits.push({
+            gameId: match.gameId,
+            eventId: match.event.id,
+            seq: match.event.seq,
+            type: match.event.type,
+            field,
+            snippet: snippet(value, index),
+          });
         }
-        if (hits.length >= MAX_SEARCH_RESULTS) break;
       }
     }
-    return hits;
+
+    const page = hits.slice(safeOffset, safeOffset + MAX_SEARCH_RESULTS).slice(0, safeLimit);
+    // Query length only: the text itself can contain personal data.
+    await Promise.all(
+      organizationIds.map((organizationId) =>
+        this.audit.record({
+          actorUserId: auth.user.id,
+          organizationId,
+          action: "search.free_text",
+          targetType: "search",
+          targetId: null,
+          metadata: {
+            queryLength: needle.length,
+            hits: page.length,
+            limit: safeLimit,
+            offset: safeOffset,
+          },
+        }),
+      ),
+    );
+    return page;
+  }
+
+  private consumeSearch(userId: string): void {
+    const now = Date.now();
+    const window = this.searchWindows.get(userId);
+    if (window === undefined || window.resetAt <= now) {
+      this.searchWindows.set(userId, { count: 1, resetAt: now + SEARCH_WINDOW_MS });
+      return;
+    }
+    if (window.count >= SEARCH_WINDOW_LIMIT) {
+      throw new HttpException(
+        "too many free-text searches",
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    window.count += 1;
   }
 
   private async assertCanManageGame(auth: AuthContext, gameId: string): Promise<string> {

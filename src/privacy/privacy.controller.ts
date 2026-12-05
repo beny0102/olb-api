@@ -1,4 +1,13 @@
-import { Body, Controller, Get, Param, Post, Query, UseGuards } from "@nestjs/common";
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Param,
+  Post,
+  Query,
+  UseGuards,
+} from "@nestjs/common";
 import { AuthGuard, CurrentAuth } from "../auth/auth.guard.js";
 import type { AuthContext } from "../auth/auth.service.js";
 import { PrivacyService } from "./privacy.service.js";
@@ -26,9 +35,26 @@ export class PrivacyController {
   }
 
   @Get("free-text")
-  searchFreeText(@CurrentAuth() auth: AuthContext, @Query("q") q: string | undefined) {
+  searchFreeText(
+    @CurrentAuth() auth: AuthContext,
+    @Query("q") q: string | undefined,
+    @Query("limit") limit?: string,
+    @Query("offset") offset?: string,
+  ) {
     return this.privacy
-      .searchFreeText(auth, q)
+      .searchFreeText(auth, q, parseSearchPage(limit, 100), parseSearchPage(offset, 0))
       .then((items) => ({ items }));
   }
+}
+
+function parseSearchPage(raw: string | undefined, fallback: number): number {
+  if (raw === undefined) return fallback;
+  if (!/^\d+$/.test(raw)) {
+    throw new BadRequestException("limit and offset must be non-negative integers");
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value)) {
+    throw new BadRequestException("limit and offset must be safe integers");
+  }
+  return value;
 }

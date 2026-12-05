@@ -35,7 +35,10 @@ const METADATA_KEY = /^[a-z][a-zA-Z0-9_]{0,63}$/;
 export class AuditLog {
   constructor(@Inject(AUDIT_STORE) private readonly store: AuditLogStore) {}
 
-  async record(input: AuditRecordInput): Promise<AuditEntryRecord> {
+  async record(
+    input: AuditRecordInput,
+    store: AuditLogStore = this.store,
+  ): Promise<AuditEntryRecord> {
     if (!isAuditAction(input.action)) {
       throw new Error(`unknown audit action: ${String(input.action)}`);
     }
@@ -69,7 +72,7 @@ export class AuditLog {
       targetId: input.targetId,
       metadata: sanitizeMetadata(input.metadata),
     };
-    await this.store.append(entry);
+    await store.append(entry);
     return entry;
   }
 
@@ -81,6 +84,10 @@ export class AuditLog {
     const safeLimit = Math.min(MAX_LIMIT, Math.max(1, Math.trunc(limit)));
     const safeOffset = Math.max(0, Math.trunc(offset));
     return this.store.list(organizationIds, safeLimit, safeOffset);
+  }
+
+  async count(organizationIds: readonly string[]): Promise<number> {
+    return this.store.count(organizationIds);
   }
 }
 

@@ -4,8 +4,10 @@ import {
   ForbiddenException,
   Get,
   Query,
+  Res,
   UseGuards,
 } from "@nestjs/common";
+import type { Response } from "express";
 import { AuthGuard, CurrentAuth } from "../auth/auth.guard.js";
 import type { AuthContext } from "../auth/auth.service.js";
 import { GameAccessService } from "../games/game-access.service.js";
@@ -27,6 +29,7 @@ export class AuditController {
   @Get("audit-log")
   async list(
     @CurrentAuth() auth: AuthContext,
+    @Res({ passthrough: true }) response: Response,
     @Query("limit") limitRaw?: string,
     @Query("offset") offsetRaw?: string,
   ) {
@@ -37,7 +40,11 @@ export class AuditController {
 
     const limit = parseInteger(limitRaw, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT);
     const offset = parseInteger(offsetRaw, "offset", 0, 0, MAX_OFFSET);
-    const entries = await this.audit.list(organizationIds, limit, offset);
+    const [entries, total] = await Promise.all([
+      this.audit.list(organizationIds, limit, offset),
+      this.audit.count(organizationIds),
+    ]);
+    response.setHeader("X-Total-Count", String(total));
     return { entries, limit, offset };
   }
 }
