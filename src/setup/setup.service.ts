@@ -155,7 +155,7 @@ export class SetupService {
       id: uuidv7(),
       email: adminEmail,
       name: adminName,
-      passwordHash: hashPassword(adminPassword),
+      passwordHash: await hashPassword(adminPassword),
       status: "active",
       createdAt: now,
     };

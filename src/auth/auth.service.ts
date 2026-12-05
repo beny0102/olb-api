@@ -1,11 +1,27 @@
 import { createHash, randomBytes } from "node:crypto";
-import { BadRequestException, Inject, Injectable, UnauthorizedException } from "@nestjs/common";
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  Logger,
+  UnauthorizedException,
+} from "@nestjs/common";
 import { uuidv7 } from "../domain/uuid7.js";
 import { AUTH_STORE, type AuthStore, type MembershipRecord, type PublicUser, type UserRecord } from "./auth.store.js";
-import { verifyPassword } from "./passwords.js";
+import { hashPassword, needsPasswordRehash, verifyPassword } from "./passwords.js";
 
 const SESSION_DAYS = 7;
 const SESSION_TTL_MS = SESSION_DAYS * 24 * 60 * 60 * 1000;
+
+/**
+ * A real hash of a value no account uses. Unknown emails verify against it so
+ * the response time does not reveal whether the account exists; the salt and
+ * parameters are the current ones, so the cost matches a normal login.
+ */
+const DUMMY_PASSWORD_HASH =
+  "scrypt$N=131072,r=8,p=1$1567145fb31c673ce7ca2c16aa742217" +
+  "$07b5231dbfdf70812536b26e02f224d756302a74daf13fef9faf7189f46602ffe" +
+  "276c4c0f785750588b059d8f92b523d5ed58581d5419115edc7e347cef2cea0";
 
 export interface AuthContext {
   token: string;
@@ -53,6 +69,8 @@ function assertLoginBody(body: unknown): { email: string; password: string } {
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(@Inject(AUTH_STORE) private readonly store: AuthStore) {}
 
   async login(body: unknown): Promise<LoginResult> {
@@ -60,9 +78,24 @@ export class AuthService {
     const user = await this.store.getUserByEmail(normalizeEmail(email));
 
     // Unknown email, disabled user and a bad password all answer the same
-    // way so the endpoint does not reveal which accounts exist.
-    if (!user || user.status !== "active" || !verifyPassword(password, user.passwordHash)) {
+    // way, and all of them pay for one scrypt verification: a missing account
+    // must not be measurably faster than a wrong password.
+    const valid = await verifyPassword(
+      password,
+      user?.passwordHash ?? DUMMY_PASSWORD_HASH,
+    );
+    if (!user || user.status !== "active" || !valid) {
       throw new UnauthorizedException("invalid credentials");
+    }
+
+    // A successful login upgrades a row written with older parameters. The
+    // login still succeeds if that write fails; the next one retries.
+    if (needsPasswordRehash(user.passwordHash)) {
+      try {
+        await this.store.setPasswordHash(user.id, await hashPassword(password));
+      } catch {
+        this.logger.warn(`could not upgrade the password hash for user ${user.id}`);
+      }
     }
 
     const token = randomBytes(32).toString("base64url");

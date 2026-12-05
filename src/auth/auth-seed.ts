@@ -169,7 +169,7 @@ export async function seedAuth(
       id: user.id,
       email: user.email,
       name: user.name,
-      passwordHash: hashPassword(passwords[user.passwordField]),
+      passwordHash: await hashPassword(passwords[user.passwordField]),
       status: "active",
       createdAt: CREATED_AT,
     });

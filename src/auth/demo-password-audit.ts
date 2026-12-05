@@ -20,14 +20,15 @@ export type DemoPasswordDecision = "ok" | "warn" | "refuse";
 export async function findKnownDemoPasswordAccounts(
   store: AuthStore,
 ): Promise<string[]> {
-  const flagged: string[] = [];
-  for (const credential of KNOWN_DEMO_PASSWORDS) {
-    const user = await store.getUserByEmail(credential.email);
-    if (user && verifyPassword(credential.password, user.passwordHash)) {
-      flagged.push(user.email);
-    }
-  }
-  return flagged;
+  const matches = await Promise.all(
+    KNOWN_DEMO_PASSWORDS.map(async (credential) => {
+      const user = await store.getUserByEmail(credential.email);
+      return user && (await verifyPassword(credential.password, user.passwordHash))
+        ? user.email
+        : null;
+    }),
+  );
+  return matches.filter((email): email is string => email !== null);
 }
 
 export function demoPasswordStartupDecision(

@@ -18,7 +18,7 @@ async function storeWithKnownPassword(email = SEED_AUTH_EMAILS[0]) {
     id: "0192f3d0-0000-7030-8000-000000000001",
     email,
     name: "Demo Admin",
-    passwordHash: hashPassword("olb-demo-admin"),
+    passwordHash: await hashPassword("olb-demo-admin"),
     status: "active",
     createdAt: "2026-01-01T00:00:00.000Z",
   });

@@ -77,7 +77,7 @@ beforeAll(async () => {
     id: NO_MEMBER_USER_ID,
     email: NO_MEMBER_EMAIL,
     name: "No Membership",
-    passwordHash: hashPassword(NO_MEMBER_PASSWORD),
+    passwordHash: await hashPassword(NO_MEMBER_PASSWORD),
     status: "active",
     createdAt: "2026-01-01T00:00:00.000Z",
   });

@@ -84,7 +84,7 @@ describe.skipIf(!enabled)("Postgres league transfer", () => {
       id: TARGET_USER_ID,
       email: TARGET_EMAIL,
       name: "Target Admin",
-      passwordHash: hashPassword(TARGET_PASSWORD),
+      passwordHash: await hashPassword(TARGET_PASSWORD),
       status: "active",
       createdAt: CREATED_AT,
     });

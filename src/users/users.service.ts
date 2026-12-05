@@ -112,7 +112,7 @@ export class UsersService {
       id: uuidv7(),
       email,
       name,
-      passwordHash: hashPassword(password),
+      passwordHash: await hashPassword(password),
       status: "active",
       createdAt: new Date().toISOString(),
     };
@@ -206,7 +206,7 @@ export class UsersService {
       user.email,
     );
 
-    if (!(await this.auth.setPasswordHash(user.id, hashPassword(password)))) {
+    if (!(await this.auth.setPasswordHash(user.id, await hashPassword(password)))) {
       throw new NotFoundException(`user ${id} not found`);
     }
     const sessionsRevoked = await this.auth.revokeSessionsByUser(user.id);
