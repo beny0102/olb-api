@@ -23,6 +23,7 @@ import type { Event } from "@olb/contract/types";
 import { filter, interval, map, merge, of, type Observable } from "rxjs";
 import type { AuthContext } from "../auth/auth.service.js";
 import { APP_CONFIG, getConfig, loadConfig, type AppConfig } from "../config/config.js";
+import { MetricsService } from "../observability/metrics.service.js";
 import { PrivacyService } from "../privacy/privacy.service.js";
 import {
   boxScoreView,
@@ -158,6 +159,8 @@ export class GamesService {
     @Inject(GameAccessService) private readonly access: GameAccessService,
     @Inject(PrivacyService) private readonly privacy: PrivacyService,
     @Optional() @Inject(APP_CONFIG) private readonly config: AppConfig = loadConfig(),
+    @Optional() @Inject(MetricsService)
+    private readonly metrics?: MetricsService,
   ) {}
 
   async listGames(): Promise<GameRecord[]> {
@@ -214,6 +217,7 @@ export class GamesService {
         payload,
       });
     });
+    this.metrics?.recordEventAppend();
 
     return this.publishAndReturn(id, await this.withState(id));
   }
@@ -250,6 +254,7 @@ export class GamesService {
       this.validateAppend(current, event);
       return event;
     });
+    this.metrics?.recordEventAppend();
 
     return this.publishAndReturn(id, await this.withState(id));
   }
@@ -373,6 +378,7 @@ export class GamesService {
         this.validateAppend(current, built);
         return built;
       });
+      this.metrics?.recordEventAppend();
       await this.publishState(id);
       return event;
     } catch (error) {

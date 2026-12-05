@@ -1,3 +1,4 @@
+import { APP_INTERCEPTOR } from "@nestjs/core";
 import { Module } from "@nestjs/common";
 import type pg from "pg";
 import { AdminController } from "./admin/admin.controller.js";
@@ -52,6 +53,9 @@ import { UsersController } from "./users/users.controller.js";
 import { UsersService } from "./users/users.service.js";
 import { TransferController } from "./transfer/transfer.controller.js";
 import { TransferService } from "./transfer/transfer.service.js";
+import { MetricsController } from "./observability/metrics.controller.js";
+import { MetricsService } from "./observability/metrics.service.js";
+import { RequestLoggingInterceptor } from "./observability/request-logging.interceptor.js";
 
 @Module({
   controllers: [
@@ -66,12 +70,18 @@ import { TransferService } from "./transfer/transfer.service.js";
     UsersController,
     TransferController,
     PrivacyController,
+    MetricsController,
   ],
   providers: [
     {
       provide: APP_CONFIG,
       useFactory: (): AppConfig => loadConfig(),
     },
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: RequestLoggingInterceptor,
+    },
+    MetricsService,
     GamesService,
     ReadinessService,
     GameAccessService,

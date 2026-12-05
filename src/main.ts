@@ -1,4 +1,5 @@
 import "reflect-metadata";
+import { ConsoleLogger, Logger } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import { AppModule } from "./app.module.js";
@@ -23,7 +24,10 @@ async function bootstrap(): Promise<void> {
   }
 
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
-    logger: [...config.logLevels],
+    logger: new ConsoleLogger({
+      json: true,
+      logLevels: [...config.logLevels],
+    }),
   });
 
   app.enableCors({
@@ -42,7 +46,7 @@ async function bootstrap(): Promise<void> {
   app.enableShutdownHooks();
 
   await app.listen(config.port);
-  console.log(`olb-api listening on :${config.port}`);
+  Logger.log(`olb-api listening on :${config.port}`, "bootstrap");
 }
 
 await bootstrap();

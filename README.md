@@ -180,6 +180,34 @@ number of proxies that append to `X-Forwarded-For` in front of this process:
 Leaving it unset while behind a proxy makes every request appear to come from
 the proxy, collapsing the login and SSE per-IP budgets onto one address.
 
+## Observability
+
+Every request gets an `X-Request-Id`: a client value matching
+`[A-Za-z0-9][A-Za-z0-9._:-]{7,127}` is echoed, anything else is replaced by a
+generated UUID. The API writes one JSON line per request with `level`,
+`timestamp`, `requestId`, `method`, `path`, `status` and `durationMs`; bodies,
+query strings, authorization headers, tokens, emails and names are never
+logged. Set `LOG_LEVEL` to a comma-separated subset of
+`fatal,error,warn,log,debug,verbose` to change verbosity.
+
+`GET /metrics` is disabled by default and answers `404` until the deployment
+sets `METRICS_ENABLED=1`. It exports Prometheus text with request counts by
+method, route pattern and status, the number of active SSE streams on this
+process and the event append counter. When `METRICS_TOKEN` is set, scrape with
+`Authorization: Bearer <token>` or `X-Metrics-Token: <token>`:
+
+```bash
+curl -fsS -H "Authorization: Bearer $METRICS_TOKEN" \
+  http://127.0.0.1:3001/metrics
+```
+
+Liveness is `GET /health/live` (the process answered). Readiness is
+`GET /health/ready` and checks the event store, the migration ledger and, when
+Redis is configured, both the publisher and the subscriber. `GET /health`
+keeps its existing payload but uses the same readiness status code, so the
+Docker and compose healthchecks (`wget /health`) fail a replica that cannot
+read its own log or reach Redis.
+
 Request bodies are validated in explicit helpers (`parseForce`, UUIDv7 checks,
 event parsing through `@olb/contract`, and the per-field parsers in each
 service), not through a global DTO `ValidationPipe`. The API accepts an open
