@@ -436,7 +436,7 @@ export function migrationChecksum(sql: string): string {
   return createHash("sha256").update(normalised, "utf8").digest("hex");
 }
 
-function rawMigrationChecksum(sql: string): string {
+export function rawMigrationChecksum(sql: string): string {
   return createHash("sha256").update(sql, "utf8").digest("hex");
 }
 
