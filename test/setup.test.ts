@@ -15,7 +15,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { AppModule } from "../src/app.module.js";
 import { MemoryAuthStore } from "../src/auth/memory-auth.store.js";
 import { AUTH_STORE, type AuthStore, type UserRecord } from "../src/auth/auth.store.js";
+import type { LoginRateLimiterContract } from "../src/auth/login-rate-limit.js";
 import { GameNotFoundFilter } from "../src/filters/game-not-found.filter.js";
+import { SETUP_RATE_LIMITER } from "../src/setup/setup.service.js";
 import {
   loadSetupTokenState,
   removeSetupTokenFile,
@@ -195,6 +197,19 @@ describe("setup HTTP flow", () => {
       await postSetup(app, wrong).expect(401);
     }
     await postSetup(app, wrong).expect(429);
+  });
+
+  it("does not cap setup attempts with the shared account bucket", async () => {
+    app = await createApp({ setupToken: TOKEN });
+    const limiter = app.get<LoginRateLimiterContract>(SETUP_RATE_LIMITER);
+
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      await limiter.recordFailure(`203.0.113.${attempt}`, "setup");
+    }
+
+    await expect(
+      limiter.assertAllowed("198.51.100.7", "setup"),
+    ).resolves.toBeUndefined();
   });
 
   it("removes the token file after a successful setup", async () => {

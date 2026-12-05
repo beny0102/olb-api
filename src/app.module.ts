@@ -107,7 +107,9 @@ import { TransferService } from "./transfer/transfer.service.js";
             windowMs: 60_000,
             maxPerIdentity: 5,
             maxPerIp: 5,
-            maxPerAccount: 5,
+            // Every setup attempt uses the same synthetic account, so the
+            // account bucket would otherwise cap the whole deployment.
+            maxPerAccount: 1_000_000,
             redisPrefix: "olb:setup",
           },
         );
