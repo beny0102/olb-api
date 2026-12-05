@@ -99,6 +99,12 @@ export interface AuthStore {
 
   createSession(input: SessionRecord): Promise<SessionRecord>;
   getSessionByTokenHash(tokenHash: string): Promise<SessionRecord | null>;
+  /**
+   * Sliding renewal: extends `expiresAt` only while the session is active and
+   * the new expiry is later. Returns `null` when it was revoked or already
+   * expired, so a concurrent logout wins.
+   */
+  renewSession(id: string, expiresAt: string): Promise<SessionRecord | null>;
   revokeSession(tokenHash: string): Promise<void>;
   /** Revokes every active session of a user; returns the number revoked. */
   revokeSessionsByUser(userId: string): Promise<number>;

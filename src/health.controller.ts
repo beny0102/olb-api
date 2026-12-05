@@ -30,7 +30,9 @@ export class HealthController {
   async ready(@Res({ passthrough: true }) response: Response) {
     const report = await this.readiness.check();
     response.status(report.ready ? 200 : 503);
-    return { status: report.ready ? "ok" : "unavailable" };
+    return report.ready
+      ? { status: "ok" }
+      : { status: "unavailable", reason: report.reasons.join("; ") };
   }
 
   @Get()
@@ -39,6 +41,7 @@ export class HealthController {
     response.status(report.ready ? 200 : 503);
     return {
       status: report.ready ? "ok" : "unavailable",
+      ...(report.ready ? {} : { reason: report.reasons.join("; ") }),
       contract: "olb.event/1",
       storage: this.store.kind,
       realtime: {

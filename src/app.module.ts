@@ -1,5 +1,5 @@
 import { APP_INTERCEPTOR } from "@nestjs/core";
-import { Module } from "@nestjs/common";
+import { Logger, Module } from "@nestjs/common";
 import { APP_FILTER } from "@nestjs/core";
 import type pg from "pg";
 import { AdminController } from "./admin/admin.controller.js";
@@ -178,7 +178,15 @@ import { RequestLoggingInterceptor } from "./observability/request-logging.inter
         const pool = createPool(url, ssl, {
           connectionTimeoutMillis: config.pgConnectionTimeoutMs,
         });
-        await runMigrations(pool);
+        if (config.migrateOnStart) {
+          await runMigrations(pool);
+        } else {
+          Logger.log(
+            "MIGRATE_ON_START=false: this process will not run migrations or any DDL; " +
+              "the operator is expected to apply them with npm run db:migrate before it is ready",
+            "bootstrap",
+          );
+        }
         return pool;
       },
     },

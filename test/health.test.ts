@@ -7,6 +7,7 @@ import { GameNotFoundFilter } from "../src/filters/game-not-found.filter.js";
 import { GameStreamService } from "../src/games/game-stream.service.js";
 import { ReadinessService } from "../src/health/readiness.service.js";
 import { loadConfig } from "../src/config/config.js";
+import { MIGRATIONS, migrationChecksum } from "../src/store/migrations.js";
 import type { EventStore } from "../src/store/store.js";
 import type pg from "pg";
 
@@ -96,6 +97,7 @@ describe("readiness details", () => {
       database: false,
       migrations: false,
       realtime: true,
+      reasons: ["database unreachable"],
     });
   });
 
@@ -106,6 +108,35 @@ describe("readiness details", () => {
     const report = await service({ pool }).check();
     expect(report.ready).toBe(false);
     expect(report.migrations).toBe(false);
+    expect(report.reasons.join(" ")).toContain("migrations not applied");
+  });
+
+  it("is not ready when a ledger checksum does not match this build", async () => {
+    const rows = MIGRATIONS.map((migration) => ({
+      version: migration.version,
+      checksum: migrationChecksum(migration.sql),
+    }));
+    rows[0]!.checksum = "not-the-checksum";
+    const pool = {
+      query: async () => ({ rows }),
+    } as unknown as pg.Pool;
+    const report = await service({ pool }).check();
+    expect(report.ready).toBe(false);
+    expect(report.reasons.join(" ")).toContain("migration checksum mismatch");
+  });
+
+  it("is ready when every ledger checksum matches", async () => {
+    const pool = {
+      query: async () => ({
+        rows: MIGRATIONS.map((migration) => ({
+          version: migration.version,
+          checksum: migrationChecksum(migration.sql),
+        })),
+      }),
+    } as unknown as pg.Pool;
+    const report = await service({ pool }).check();
+    expect(report.ready).toBe(true);
+    expect(report.reasons).toEqual([]);
   });
 
   it("stays ready with degraded realtime when Redis is optional", async () => {

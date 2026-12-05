@@ -94,6 +94,7 @@ export class AuthController {
       user: auth.user,
       memberships: auth.memberships,
       scoringOrganizations: await this.access.scoringOrganizations(auth),
+      expiresAt: auth.expiresAt,
     };
   }
 
