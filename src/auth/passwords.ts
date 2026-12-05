@@ -16,8 +16,12 @@ export const PASSWORD_SCRYPT = {
   maxmem: 320 * 1024 * 1024,
 } as const;
 
-const PARAMETERIZED = /^scrypt\$N=(\d+),r=(\d+),p=(\d+)\$([0-9a-f]+)\$([0-9a-f]+)$/i;
-const LEGACY = /^scrypt\$([0-9a-f]+)\$([0-9a-f]+)$/i;
+const PARAMETERIZED =
+  /^scrypt\$N=(\d+),r=(\d+),p=(\d+)\$((?:[0-9a-f]{2}){8,64})\$((?:[0-9a-f]{2}){64})$/i;
+const LEGACY = /^scrypt\$((?:[0-9a-f]{2}){8,64})\$((?:[0-9a-f]{2}){64})$/i;
+const MAX_N = 2 ** 20;
+const MAX_R = 32;
+const MAX_P = 32;
 
 function derive(
   password: string,
@@ -75,7 +79,10 @@ function parseStored(stored: string): ParsedHash | null {
     if (!Number.isSafeInteger(N) || !Number.isSafeInteger(rr) || !Number.isSafeInteger(pp)) {
       return null;
     }
-    if (N < 2 || rr < 1 || pp < 1 || salt.length === 0 || expected.length === 0) return null;
+    if (N < 2 || N > MAX_N || (N & (N - 1)) !== 0) return null;
+    if (rr < 1 || rr > MAX_R || pp < 1 || pp > MAX_P) return null;
+    if (salt.length < 8 || salt.length > 64) return null;
+    if (expected.length !== KEY_LENGTH) return null;
     return { N, r: rr, p: pp, salt, expected };
   }
 
@@ -85,7 +92,7 @@ function parseStored(stored: string): ParsedHash | null {
   if (!legacy) return null;
   const salt = Buffer.from(legacy[1]!, "hex");
   const expected = Buffer.from(legacy[2]!, "hex");
-  if (salt.length === 0 || expected.length === 0) return null;
+  if (salt.length < 8 || salt.length > 64 || expected.length !== KEY_LENGTH) return null;
   return { N: 16_384, r: 8, p: 1, salt, expected };
 }
 
