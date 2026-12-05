@@ -38,17 +38,27 @@ export class MemoryAuthStore implements AuthStore {
     return { ...record };
   }
 
-  async updateUser(input: UserRecord): Promise<UserRecord | null> {
-    if (!this.users.has(input.id)) return null;
+  async updateUser(input: PublicUser): Promise<UserRecord | null> {
+    const existing = this.users.get(input.id);
+    if (!existing) return null;
     const duplicate = [...this.users.values()].some(
       (row) =>
         row.id !== input.id && row.email.toLowerCase() === input.email.toLowerCase(),
     );
     if (duplicate) throw new DuplicateAuthRecordError("email");
 
-    const record: UserRecord = { ...input };
+    const record: UserRecord = {
+      ...existing,
+      email: input.email,
+      name: input.name,
+      status: input.status,
+    };
     this.users.set(record.id, record);
     return { ...record };
+  }
+
+  async lockUser(id: string): Promise<UserRecord | null> {
+    return this.getUserById(id);
   }
 
   async deleteUser(id: string): Promise<boolean> {

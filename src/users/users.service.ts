@@ -181,35 +181,33 @@ export class UsersService {
     const input = assertObject(body);
     assertKnownFields(input, ["name", "email", "status"]);
 
-    const name = valueOr(patchString(input, "name"), user.name);
-    const rawEmail = valueOr(patchString(input, "email", MAX_EMAIL), user.email);
-    const email = normalizeEmail(assertEmail(rawEmail));
-    const status = valueOr(
-      patchEnum<UserStatus>(input, "status", USER_STATUSES),
-      user.status,
-    );
+    const namePatch = patchString(input, "name");
+    const emailPatch = patchString(input, "email", MAX_EMAIL);
+    const statusPatch = patchEnum<UserStatus>(input, "status", USER_STATUSES);
 
-    if (user.id === auth.user.id && status === "disabled") {
-      throw new ConflictException("an admin cannot disable their own account");
-    }
-
-    if (email !== user.email) {
-      const existing = await this.auth.getUserByEmail(email);
-      if (existing && existing.id !== user.id) {
-        throw new ConflictException("email already exists");
-      }
-    }
-
-    const disabling = user.status === "active" && status === "disabled";
     let updated: UserRecord | null;
     try {
       updated = await runStoreTransaction(
         { auth: this.auth, league: this.league, pool: this.pool },
         async (stores) => {
-          const current = await stores.auth.getUserById(user.id);
+          // Serialise with a concurrent password reset and with another edit.
+          // Every value and the disabling transition come from this locked row,
+          // not from the read that authorisation used.
+          const current = await stores.auth.lockUser(user.id);
           if (!current) return null;
 
-          if (disabling && current.status === "active") {
+          const name = valueOr(namePatch, current.name);
+          const email = normalizeEmail(
+            assertEmail(valueOr(emailPatch, current.email)),
+          );
+          const status = valueOr(statusPatch, current.status);
+
+          if (current.id === auth.user.id && status === "disabled") {
+            throw new ConflictException("an admin cannot disable their own account");
+          }
+
+          const disabling = current.status === "active" && status === "disabled";
+          if (disabling) {
             // A user can administer several organizations. Disabling the
             // account must not strand any of them without an active admin.
             const memberships = await stores.auth.listMemberships(current.id);
@@ -240,7 +238,13 @@ export class UsersService {
             }
           }
 
-          return stores.auth.updateUser({ ...current, name, email, status });
+          return stores.auth.updateUser({
+            id: current.id,
+            email,
+            name,
+            status,
+            createdAt: current.createdAt,
+          });
         },
       );
     } catch (error) {
@@ -268,11 +272,23 @@ export class UsersService {
       user.email,
     );
 
-    if (!(await this.auth.setPasswordHash(user.id, await hashPassword(password)))) {
+    const passwordHash = await hashPassword(password);
+    const result = await runStoreTransaction(
+      { auth: this.auth, league: this.league, pool: this.pool },
+      async (stores) => {
+        const current = await stores.auth.lockUser(user.id);
+        if (!current) return null;
+        if (!(await stores.auth.setPasswordHash(current.id, passwordHash))) {
+          return null;
+        }
+        const sessionsRevoked = await stores.auth.revokeSessionsByUser(current.id);
+        return { updated: true as const, sessionsRevoked };
+      },
+    );
+    if (!result) {
       throw new NotFoundException(`user ${id} not found`);
     }
-    const sessionsRevoked = await this.auth.revokeSessionsByUser(user.id);
-    return { updated: true, sessionsRevoked };
+    return result;
   }
 
   /** Clears the per-account login cooldown for a user of the caller's organization. */

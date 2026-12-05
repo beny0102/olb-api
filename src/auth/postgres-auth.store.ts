@@ -122,20 +122,28 @@ export class PostgresAuthStore implements AuthStore {
     }
   }
 
-  async updateUser(input: UserRecord): Promise<UserRecord | null> {
+  async updateUser(input: PublicUser): Promise<UserRecord | null> {
     try {
       const { rows } = await this.db.query<UserRow>(
         `UPDATE users
-            SET email = $2, name = $3, password_hash = $4, status = $5
+            SET email = $2, name = $3, status = $4
           WHERE id = $1
           RETURNING ${USER_COLUMNS}`,
-        [input.id, input.email, input.name, input.passwordHash, input.status],
+        [input.id, input.email, input.name, input.status],
       );
       return rows[0] ? toUser(rows[0]) : null;
     } catch (error) {
       if (isUniqueViolation(error)) throw new DuplicateAuthRecordError("email");
       throw error;
     }
+  }
+
+  async lockUser(id: string): Promise<UserRecord | null> {
+    const { rows } = await this.db.query<UserRow>(
+      `SELECT ${USER_COLUMNS} FROM users WHERE id = $1 FOR UPDATE`,
+      [id],
+    );
+    return rows[0] ? toUser(rows[0]) : null;
   }
 
   async deleteUser(id: string): Promise<boolean> {

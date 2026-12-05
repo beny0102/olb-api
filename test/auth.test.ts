@@ -255,7 +255,7 @@ describe("guarded auth endpoints", () => {
 });
 
 describe("login-time password rehash", () => {
-  it("fails the login when a concurrent reset wins the compare-and-swap", async () => {
+  it("accepts the login when a concurrent reset kept the same password", async () => {
     class RacingAuthStore extends MemoryAuthStore {
       concurrentHash = "";
       override async setPasswordHashIfCurrent(
@@ -263,7 +263,7 @@ describe("login-time password rehash", () => {
         expectedHash: string,
         passwordHash: string,
       ): Promise<boolean> {
-        this.concurrentHash = await hashPassword("concurrent-reset-password-1");
+        this.concurrentHash = await hashPassword(password);
         await super.setPasswordHash(userId, this.concurrentHash);
         return super.setPasswordHashIfCurrent(
           userId,
@@ -297,6 +297,56 @@ describe("login-time password rehash", () => {
     };
 
     const service = new AuthService(store);
+    const result = await service.login({ email, password });
+    expect(result.token).toEqual(expect.any(String));
+    expect(sessionsCreated).toBe(1);
+    expect((await store.getUserById(user.id))?.passwordHash).toBe(
+      store.concurrentHash,
+    );
+  });
+
+  it("rejects the login when a concurrent reset changed the password", async () => {
+    class RacingAuthStore extends MemoryAuthStore {
+      concurrentHash = "";
+      override async setPasswordHashIfCurrent(
+        userId: string,
+        expectedHash: string,
+        passwordHash: string,
+      ): Promise<boolean> {
+        this.concurrentHash = await hashPassword("concurrent-reset-password-1");
+        await super.setPasswordHash(userId, this.concurrentHash);
+        return super.setPasswordHashIfCurrent(
+          userId,
+          expectedHash,
+          passwordHash,
+        );
+      }
+    }
+
+    const store = new RacingAuthStore();
+    const email = "rehash-race-different@liga-metropolitana.olb";
+    const password = "rehash-race-password-1";
+    const salt = randomBytes(16);
+    const legacy =
+      `scrypt$${salt.toString("hex")}` +
+      `$${scryptSync(password, salt, 64).toString("hex")}`;
+    const user = await store.createUser({
+      id: "0192f3d0-0000-7002-8000-000000000098",
+      email,
+      name: "Rehash Race Different",
+      passwordHash: legacy,
+      status: "active",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    let sessionsCreated = 0;
+    const createSession = store.createSession.bind(store);
+    store.createSession = async (input) => {
+      sessionsCreated += 1;
+      return createSession(input);
+    };
+
+    const service = new AuthService(store);
     await expect(service.login({ email, password })).rejects.toMatchObject({
       status: 401,
       message: "invalid credentials",
@@ -305,8 +355,5 @@ describe("login-time password rehash", () => {
     expect((await store.getUserById(user.id))?.passwordHash).toBe(
       store.concurrentHash,
     );
-    await expect(service.login({ email, password: password })).rejects.toMatchObject({
-      status: 401,
-    });
   });
 });

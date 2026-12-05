@@ -75,7 +75,10 @@ export interface AuthStore {
   upsertUser(input: UserRecord): Promise<UserRecord>;
   /** Inserts a new user; a duplicate email throws `DuplicateAuthRecordError`. */
   createUser(input: UserRecord): Promise<UserRecord>;
-  updateUser(input: UserRecord): Promise<UserRecord | null>;
+  /** Updates identity fields only; the password hash has its own methods. */
+  updateUser(input: PublicUser): Promise<UserRecord | null>;
+  /** Locks the user row for the current transaction; no-op locking in memory. */
+  lockUser(id: string): Promise<UserRecord | null>;
   deleteUser(id: string): Promise<boolean>;
   getUserByEmail(email: string): Promise<UserRecord | null>;
   getUserById(id: string): Promise<UserRecord | null>;

@@ -90,7 +90,10 @@ export class AuthService {
 
     // A successful login upgrades a row written with older parameters. This
     // is a compare-and-swap: if an admin reset the password between our read
-    // and this write, the old password must no longer mint a session.
+    // and this write, the old password must not mint a session just because the
+    // upgrade lost. Re-read the row and verify the supplied password against
+    // the current hash; losing the CAS is fine when the password still matches.
+    let authenticated = user;
     if (needsPasswordRehash(user.passwordHash)) {
       let upgraded = true;
       try {
@@ -105,8 +108,15 @@ export class AuthService {
         this.logger.warn(`could not upgrade the password hash for user ${user.id}`);
       }
       if (!upgraded) {
-        this.logger.warn(`password changed during login for user ${user.id}`);
-        throw new UnauthorizedException("invalid credentials");
+        const current = await this.store.getUserById(user.id);
+        const stillValid =
+          current?.status === "active" &&
+          (await verifyPassword(password, current.passwordHash));
+        if (!current || !stillValid) {
+          this.logger.warn(`password changed during login for user ${user.id}`);
+          throw new UnauthorizedException("invalid credentials");
+        }
+        authenticated = current;
       }
     }
 
@@ -117,7 +127,7 @@ export class AuthService {
 
     await this.store.createSession({
       id: uuidv7(),
-      userId: user.id,
+      userId: authenticated.id,
       tokenHash: hashToken(token),
       createdAt,
       expiresAt,
