@@ -490,6 +490,17 @@ export class MemoryLeagueStore implements LeagueStore {
     return record ? { ...record } : null;
   }
 
+  async listGameSummaries(
+    gameIds: readonly string[],
+  ): Promise<Map<string, GameSummaryRecord>> {
+    const summaries = new Map<string, GameSummaryRecord>();
+    for (const gameId of gameIds) {
+      const record = this.gameSummaries.get(gameId);
+      if (record) summaries.set(gameId, { ...record });
+    }
+    return summaries;
+  }
+
   async getGame(id: string): Promise<LeagueGameRecord | null> {
     const record = this.games.get(id);
     return record ? this.enrichGame(record) : null;

@@ -96,6 +96,12 @@ export class MemoryEventStore implements EventStore {
     return (this.events.get(gameId) ?? []).filter((event) => event.seq >= fromSeq);
   }
 
+  async listEventsForGames(
+    gameIds: readonly string[],
+  ): Promise<Map<string, StoredEvent[]>> {
+    return new Map(gameIds.map((gameId) => [gameId, [...(this.events.get(gameId) ?? [])]]));
+  }
+
   async findEventById(id: string): Promise<StoredEvent | null> {
     return this.eventsById.get(id) ?? null;
   }

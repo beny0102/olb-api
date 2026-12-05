@@ -268,6 +268,8 @@ export interface LeagueStore {
   listGamesByTeamSeason(teamSeasonId: string): Promise<LeagueGameRecord[]>;
   getGame(id: string): Promise<LeagueGameRecord | null>;
   getGameSummary(gameId: string): Promise<GameSummaryRecord | null>;
+  /** Loads the stored summaries of several games in one query. */
+  listGameSummaries(gameIds: readonly string[]): Promise<Map<string, GameSummaryRecord>>;
 
   /** Applies a roster import atomically. `dryRun` reads but writes nothing. */
   importRoster(input: RosterImportInput): Promise<RosterImportResult>;

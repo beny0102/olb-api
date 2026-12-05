@@ -221,6 +221,17 @@ keeps its existing payload but uses the same readiness status code, so the
 Docker and compose healthchecks (`wget /health`) fail a replica that cannot
 read its own log or reach Redis.
 
+League list and standings reads load every game log and every stored summary
+in two batched queries instead of one or two queries per game. The project
+deliberately keeps no in-process cache for these views: SSE only reports games
+with a local subscriber, while another replica or the summary import path can
+change a game without notifying this process. A TTL cache would therefore serve
+a stale score, and a correct cache needs cross-replica invalidation, which is
+outside this phase. Measure the current shape with
+`test/postgres-league-batching.test.ts`; on the seeded eight-game league
+`GET /seasons/:id/games` fell from 18 queries to 4 and
+`GET /seasons/:id/standings` from 21 to 7.
+
 ## Audit log
 
 `006_audit_log` stores one row per sensitive operation: `consent.grant`,
