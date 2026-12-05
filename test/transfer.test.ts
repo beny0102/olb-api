@@ -308,6 +308,37 @@ describe("league import", () => {
     expect(await draft.league.listGames(seasons[0]!.id)).toHaveLength(6);
   });
 
+  it("does not overwrite real names when importing a non-identified bundle", async () => {
+    const draft = await createTarget();
+    await request(draft.app.getHttpServer())
+      .post("/admin/import")
+      .set("authorization", `Bearer ${draft.token}`)
+      .send(bundle)
+      .expect(201);
+
+    const seasons = await draft.league.listSeasons(TARGET_ORGANIZATION_ID);
+    const teamSeasons = await draft.league.listTeamSeasonsBySeason(seasons[0]!.id);
+    const roster = await draft.league.listRoster(teamSeasons[0]!.id);
+    const player = (await draft.league.getPlayer(roster[0]!.playerId))!;
+    await draft.league.updatePlayer({
+      ...player,
+      firstName: "Nombre Real",
+      lastName: "Apellido Real",
+      namePublic: false,
+    });
+
+    await request(draft.app.getHttpServer())
+      .post("/admin/import")
+      .set("authorization", `Bearer ${draft.token}`)
+      .send(bundle)
+      .expect(201);
+
+    const after = (await draft.league.getPlayer(player.id))!;
+    expect(after.firstName).toBe("Nombre Real");
+    expect(after.lastName).toBe("Apellido Real");
+    expect(after.namePublic).toBe(false);
+  });
+
   it("is idempotent on a second identical import", async () => {
     const draft = await createTarget();
     await request(draft.app.getHttpServer())

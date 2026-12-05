@@ -199,6 +199,7 @@ export async function runLeagueImport(
   const conflicts: LeagueImportConflict[] = [];
   const warnings: string[] = [];
   const now = new Date().toISOString();
+  const identified = bundle.identified === true;
 
   const conflict = (entity: string, id: string, key: string, message: string): void => {
     conflicts.push({ entity, id, key, message });
@@ -438,6 +439,7 @@ export async function runLeagueImport(
 
       // Imported identity stays private regardless of the exporting bundle:
       // a file is not consent. Guardian consent records are never imported.
+      // A non-identified bundle must not replace names already on the target.
       const next: PlayerInput = {
         id: entry.player.id,
         organizationId,
@@ -461,12 +463,19 @@ export async function runLeagueImport(
         }
         if (existing) {
           existingPlayers.set(entry.player.id, existing);
-          if (samePlayer(existing, next)) {
+          const nextForExisting = identified
+            ? next
+            : {
+                ...next,
+                firstName: existing.firstName,
+                lastName: existing.lastName,
+              };
+          if (samePlayer(existing, nextForExisting)) {
             increment(unchanged, "players");
           } else {
             playerWrites.push({
               existing: true,
-              input: { ...next, createdAt: existing.createdAt },
+              input: { ...nextForExisting, createdAt: existing.createdAt },
             });
             increment(updated, "players");
           }
