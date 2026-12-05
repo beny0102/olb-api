@@ -15,8 +15,13 @@ describe("CORS allowlist", () => {
     );
   });
 
-  it("exposes the projection header to browser clients", () => {
-    expect(CORS_EXPOSED_HEADERS).toContain("X-OLB-Projection");
+  it("exposes projection, pagination and retry headers to browser clients", () => {
+    expect(CORS_EXPOSED_HEADERS).toEqual([
+      "X-OLB-Projection",
+      "X-Total-Count",
+      "Retry-After",
+      "X-Request-Id",
+    ]);
   });
 
   it("parses a trimmed comma-separated allowlist", () => {

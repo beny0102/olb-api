@@ -1,7 +1,12 @@
 const LOCAL_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000"] as const;
 
 /** Response headers that browser clients may read across origins. */
-export const CORS_EXPOSED_HEADERS = ["X-OLB-Projection", "X-Total-Count"] as const;
+export const CORS_EXPOSED_HEADERS = [
+  "X-OLB-Projection",
+  "X-Total-Count",
+  "Retry-After",
+  "X-Request-Id",
+] as const;
 
 /**
  * Resolves the CORS allowlist. A wildcard would reflect any origin, so the
