@@ -292,6 +292,28 @@ describe("admin users", () => {
     expect(JSON.stringify(users.body)).not.toContain("crossorg@liga-metropolitana.olb");
   });
 
+  it("does not let an org admin manage a user with no memberships", async () => {
+    const orphan = await asAdmin("post", "/admin/users")
+      .send({
+        email: "orphan@liga-metropolitana.olb",
+        name: "Orphan",
+        password: "orphan-password-1",
+      })
+      .expect(201);
+    const orphanId = orphan.body.user.id as string;
+
+    await asAdmin("patch", `/admin/users/${orphanId}`)
+      .send({ name: "Claimed" })
+      .expect(404);
+    await asAdmin("post", `/admin/users/${orphanId}/password`)
+      .send({ password: "claimed-password-1" })
+      .expect(404);
+    await asAdmin("post", `/admin/users/${orphanId}/unlock`).expect(404);
+    await asAdmin("patch", `/admin/users/${orphanId}`)
+      .send({ status: "disabled" })
+      .expect(404);
+  });
+
   it("changes a password and revokes the user's sessions", async () => {
     const session = await request(app.getHttpServer())
       .post("/auth/login")
