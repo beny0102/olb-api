@@ -15,6 +15,7 @@ import { CurrentAuth, AuthGuard, LogoutGuard } from "./auth.guard.js";
 import { normalizeEmail, type AuthContext } from "./auth.service.js";
 import { AuthService } from "./auth.service.js";
 import { normalizeClientIp } from "../games/client-ip.js";
+import { GameAccessService } from "../games/game-access.service.js";
 import {
   LOGIN_RATE_LIMITER,
   type LoginRateLimiterContract,
@@ -51,6 +52,7 @@ export class AuthController {
     @Inject(AuthService) private readonly auth: AuthService,
     @Inject(LOGIN_RATE_LIMITER)
     private readonly limiter: LoginRateLimiterContract,
+    @Inject(GameAccessService) private readonly access: GameAccessService,
   ) {}
 
   @Post("login")
@@ -87,8 +89,12 @@ export class AuthController {
 
   @Get("me")
   @UseGuards(AuthGuard)
-  me(@CurrentAuth() auth: AuthContext) {
-    return { user: auth.user, memberships: auth.memberships };
+  async me(@CurrentAuth() auth: AuthContext) {
+    return {
+      user: auth.user,
+      memberships: auth.memberships,
+      scoringOrganizations: await this.access.scoringOrganizations(auth),
+    };
   }
 
   @Post("logout")

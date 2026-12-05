@@ -65,7 +65,7 @@ export class GameAccessService {
     auth: AuthContext,
     requested: unknown,
   ): Promise<string> {
-    const organizations = await this.scoringOrganizations(auth);
+    const organizations = await this.scoringOrganizationIds(auth);
     if (requested !== undefined) {
       if (typeof requested !== "string" || !organizations.includes(requested)) {
         throw new BadRequestException(
@@ -238,7 +238,25 @@ export class GameAccessService {
     return [...organizations];
   }
 
-  private async scoringOrganizations(auth: AuthContext): Promise<string[]> {
+  /**
+   * Organizations where the caller may create games, reached through any
+   * scoring role whatever its scope. Sorted by name, without duplicates.
+   */
+  async scoringOrganizations(
+    auth: AuthContext,
+  ): Promise<Array<{ id: string; name: string }>> {
+    const organizationIds = await this.scoringOrganizationIds(auth);
+    if (organizationIds.length === 0) return [];
+    const selected = new Set(organizationIds);
+    return (await this.league.listOrganizations())
+      .filter((organization) => selected.has(organization.id))
+      .map((organization) => ({
+        id: organization.id,
+        name: organization.name,
+      }));
+  }
+
+  private async scoringOrganizationIds(auth: AuthContext): Promise<string[]> {
     const organizations = new Set<string>();
     for (const membership of auth.memberships) {
       if (!SCORING_ROLES.includes(membership.role)) continue;

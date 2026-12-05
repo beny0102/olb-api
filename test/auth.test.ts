@@ -10,12 +10,32 @@ import { AUTH_STORE, type AuthStore } from "../src/auth/auth.store.js";
 import { MemoryAuthStore } from "../src/auth/memory-auth.store.js";
 import { hashPassword } from "../src/auth/passwords.js";
 import { GameNotFoundFilter } from "../src/filters/game-not-found.filter.js";
-import { seedLeague } from "../src/scripts/league-seed.js";
+import {
+  SEED_COMPETITION_IDS,
+  SEED_ORGANIZATION_ID,
+  seedLeague,
+} from "../src/scripts/league-seed.js";
 import { LEAGUE_STORE, type LeagueStore } from "../src/store/league.store.js";
-import { TEST_SEED_PASSWORDS } from "./support/auth.js";
+import { TEST_SEED_PASSWORDS, VERIFIER_EMAIL, VERIFIER_PASSWORD } from "./support/auth.js";
 
 const ADMIN_EMAIL = SEED_AUTH_EMAILS[0];
 const ADMIN_PASSWORD = TEST_SEED_PASSWORDS.admin;
+
+const SECOND_ORGANIZATION_ID = "0192f3d0-0000-7010-8000-000000000001";
+const SECOND_ORGANIZATION_NAME = "Liga del Sur";
+const SECOND_SEASON_ID = "0192f3d0-0000-7010-8000-000000000002";
+const SECOND_TEAM_ID = "0192f3d0-0000-7010-8000-000000000003";
+const SECOND_TEAM_SEASON_ID = "0192f3d0-0000-7010-8000-000000000004";
+const SCOPED_USER_ID = "0192f3d0-0000-7010-8000-000000000005";
+const SCOPED_EMAIL = "scoped@liga-metropolitana.olb";
+const SCOPED_PASSWORD = "olb-test-scoped-scoring";
+const VIEWER_USER_ID = "0192f3d0-0000-7010-8000-000000000006";
+const VIEWER_EMAIL = "viewer@liga-metropolitana.olb";
+const VIEWER_PASSWORD = "olb-test-org-viewer";
+const ORG_ADMIN_USER_ID = "0192f3d0-0000-7010-8000-000000000010";
+const ORG_ADMIN_EMAIL = "org-admin@liga-metropolitana.olb";
+const ORG_ADMIN_PASSWORD = "olb-test-org-admin";
+const CREATED_AT = "2026-01-01T00:00:00.000Z";
 
 let app: INestApplication;
 let authStore: AuthStore;
@@ -28,9 +48,98 @@ beforeAll(async () => {
   app.useGlobalFilters(new GameNotFoundFilter());
   await app.init();
 
-  await seedLeague(app.get<LeagueStore>(LEAGUE_STORE));
+  const league = app.get<LeagueStore>(LEAGUE_STORE);
+  await seedLeague(league);
+  await league.upsertOrganization({
+    id: SECOND_ORGANIZATION_ID,
+    name: SECOND_ORGANIZATION_NAME,
+    slug: "liga-del-sur",
+    createdAt: CREATED_AT,
+  });
+  await league.upsertSeason({
+    id: SECOND_SEASON_ID,
+    organizationId: SECOND_ORGANIZATION_ID,
+    name: "2026",
+    year: 2026,
+    status: "active",
+    startsOn: null,
+    endsOn: null,
+  });
+  await league.upsertTeam({
+    id: SECOND_TEAM_ID,
+    organizationId: SECOND_ORGANIZATION_ID,
+    name: "Halcones del Sur",
+    slug: "halcones-del-sur",
+    abbreviation: "HDS",
+    createdAt: CREATED_AT,
+  });
+  await league.upsertTeamSeason({
+    id: SECOND_TEAM_SEASON_ID,
+    teamId: SECOND_TEAM_ID,
+    seasonId: SECOND_SEASON_ID,
+    competitionId: null,
+    name: "Halcones del Sur",
+    abbreviation: "HDS",
+  });
+
   authStore = app.get<AuthStore>(AUTH_STORE);
   await seedAuth(authStore, TEST_SEED_PASSWORDS);
+  await authStore.createUser({
+    id: SCOPED_USER_ID,
+    email: SCOPED_EMAIL,
+    name: "Rol de Anotación Multi Liga",
+    passwordHash: await hashPassword(SCOPED_PASSWORD),
+    status: "active",
+    createdAt: CREATED_AT,
+  });
+  await authStore.upsertMembership({
+    id: "0192f3d0-0000-7010-8000-000000000007",
+    userId: SCOPED_USER_ID,
+    scopeType: "competition",
+    scopeId: SEED_COMPETITION_IDS[0],
+    role: "scorer",
+    createdAt: CREATED_AT,
+  });
+  await authStore.upsertMembership({
+    id: "0192f3d0-0000-7010-8000-000000000008",
+    userId: SCOPED_USER_ID,
+    scopeType: "team_season",
+    scopeId: SECOND_TEAM_SEASON_ID,
+    role: "scorer",
+    createdAt: CREATED_AT,
+  });
+  await authStore.createUser({
+    id: VIEWER_USER_ID,
+    email: VIEWER_EMAIL,
+    name: "Consulta Liga Metropolitana",
+    passwordHash: await hashPassword(VIEWER_PASSWORD),
+    status: "active",
+    createdAt: CREATED_AT,
+  });
+  await authStore.upsertMembership({
+    id: "0192f3d0-0000-7010-8000-000000000009",
+    userId: VIEWER_USER_ID,
+    scopeType: "organization",
+    scopeId: SEED_ORGANIZATION_ID,
+    role: "viewer",
+    createdAt: CREATED_AT,
+  });
+  await authStore.createUser({
+    id: ORG_ADMIN_USER_ID,
+    email: ORG_ADMIN_EMAIL,
+    name: "Administración de Prueba",
+    passwordHash: await hashPassword(ORG_ADMIN_PASSWORD),
+    status: "active",
+    createdAt: CREATED_AT,
+  });
+  await authStore.upsertMembership({
+    id: "0192f3d0-0000-7010-8000-000000000011",
+    userId: ORG_ADMIN_USER_ID,
+    scopeType: "organization",
+    scopeId: SEED_ORGANIZATION_ID,
+    role: "org_admin",
+    createdAt: CREATED_AT,
+  });
 });
 
 afterAll(async () => {
@@ -39,6 +148,15 @@ afterAll(async () => {
 
 function login(email = ADMIN_EMAIL, password = ADMIN_PASSWORD) {
   return request(app.getHttpServer()).post("/auth/login").send({ email, password });
+}
+
+async function meFor(email: string, password: string) {
+  const loggedIn = await login(email, password).expect(200);
+  const response = await request(app.getHttpServer())
+    .get("/auth/me")
+    .set("authorization", `Bearer ${loggedIn.body.token}`)
+    .expect(200);
+  return response.body;
 }
 
 describe("auth login", () => {
@@ -251,6 +369,35 @@ describe("guarded auth endpoints", () => {
     expect(await authStore.listMemberships(admin!.id)).toHaveLength(
       membershipsBefore.length,
     );
+  });
+});
+
+describe("auth me scoring organizations", () => {
+  it("resolves competition and team-season scoring roles to both organizations", async () => {
+    const body = await meFor(SCOPED_EMAIL, SCOPED_PASSWORD);
+
+    expect(body.scoringOrganizations).toEqual([
+      { id: SEED_ORGANIZATION_ID, name: "Liga Metropolitana" },
+      { id: SECOND_ORGANIZATION_ID, name: SECOND_ORGANIZATION_NAME },
+    ]);
+    expect(body.memberships).toHaveLength(2);
+  });
+
+  it("returns the organization of an org_admin", async () => {
+    const body = await meFor(ORG_ADMIN_EMAIL, ORG_ADMIN_PASSWORD);
+
+    expect(body.scoringOrganizations).toEqual([
+      { id: SEED_ORGANIZATION_ID, name: "Liga Metropolitana" },
+    ]);
+  });
+
+  it("returns none for a verifier and for an organization viewer", async () => {
+    expect(
+      (await meFor(VERIFIER_EMAIL, VERIFIER_PASSWORD)).scoringOrganizations,
+    ).toEqual([]);
+    expect(
+      (await meFor(VIEWER_EMAIL, VIEWER_PASSWORD)).scoringOrganizations,
+    ).toEqual([]);
   });
 });
 

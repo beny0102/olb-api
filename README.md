@@ -730,6 +730,25 @@ curl -X POST http://localhost:3000/auth/logout -H "Authorization: Bearer $TOKEN"
 `POST /auth/logout` is idempotent: repeating it with the same token still
 answers `200`. Missing, malformed, expired or revoked tokens answer `401`.
 
+`GET /auth/me` also returns `scoringOrganizations`: the organizations where the
+caller may create games, resolved from every scoring role whatever its scope
+(organization, competition or team season), deduplicated and sorted by name.
+This is the same list `POST /games` uses to require `organizationId` when the
+caller has scoring roles in more than one organization. Verifiers and viewers
+get an empty list. The rest of the response (`user` and `memberships`) keeps its
+shape.
+
+```json
+{
+  "scoringOrganizations": [
+    {
+      "id": "0192f3d0-0000-7000-8000-000000000001",
+      "name": "Liga Metropolitana"
+    }
+  ]
+}
+```
+
 `npm run seed:league` also creates four fictional identities when they are
 missing. Passwords come only from `SEED_ADMIN_PASSWORD`,
 `SEED_NORTE_PASSWORD`, `SEED_TIBURONES_PASSWORD` and
