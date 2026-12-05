@@ -44,6 +44,8 @@ import { removeSetupTokenFile, safeEqual, SETUP_TOKEN_STATE, type SetupTokenStat
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MAX_SLUG = 80;
 const SETUP_ADVISORY_LOCK = "8028900397792195701";
+const SETUP_LOCK_WAIT_MS = 2_000;
+const SETUP_LOCK_RETRY_MS = 50;
 
 export const SETUP_RATE_LIMITER = Symbol("SETUP_RATE_LIMITER");
 
@@ -95,20 +97,38 @@ export class SetupService {
 
   /**
    * Postgres replicas share one advisory lock, so only one of them can observe
-   * the empty user table and create the first admin. The memory store has no
-   * cross-process peers and relies on the per-instance queue.
+   * the empty user table and create the first admin. The wait is bounded: a
+   * replica that cannot acquire the lock answers 503 instead of hanging a
+   * request forever. The memory store has no cross-process peers and relies on
+   * the per-instance queue.
    */
   private async withSetupLock<T>(fn: () => Promise<T>): Promise<T> {
     if (this.pool === null) return fn();
 
     const client = await this.pool.connect();
+    let acquired = false;
     try {
-      await client.query("SELECT pg_advisory_lock($1)", [SETUP_ADVISORY_LOCK]);
+      const deadline = Date.now() + SETUP_LOCK_WAIT_MS;
+      while (!acquired) {
+        const { rows } = await client.query<{ locked: boolean }>(
+          "SELECT pg_try_advisory_lock($1) AS locked",
+          [SETUP_ADVISORY_LOCK],
+        );
+        acquired = rows[0]?.locked === true;
+        if (!acquired && Date.now() >= deadline) {
+          throw new ServiceUnavailableException("setup temporarily unavailable");
+        }
+        if (!acquired) {
+          await new Promise((resolve) => setTimeout(resolve, SETUP_LOCK_RETRY_MS));
+        }
+      }
       return await fn();
     } finally {
-      await client
-        .query("SELECT pg_advisory_unlock($1)", [SETUP_ADVISORY_LOCK])
-        .catch(() => undefined);
+      if (acquired) {
+        await client
+          .query("SELECT pg_advisory_unlock($1)", [SETUP_ADVISORY_LOCK])
+          .catch(() => undefined);
+      }
       client.release();
     }
   }
