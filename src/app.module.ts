@@ -17,6 +17,7 @@ import { PostgresAuthStore } from "./auth/postgres-auth.store.js";
 import { ScopesService } from "./auth/scopes.js";
 import { APP_CONFIG, loadConfig, type AppConfig } from "./config/config.js";
 import { HealthController } from "./health.controller.js";
+import { ReadinessService } from "./health/readiness.service.js";
 import { GameAccessService } from "./games/game-access.service.js";
 import { GamesController } from "./games/games.controller.js";
 import { GamesService } from "./games/games.service.js";
@@ -72,6 +73,7 @@ import { TransferService } from "./transfer/transfer.service.js";
       useFactory: (): AppConfig => loadConfig(),
     },
     GamesService,
+    ReadinessService,
     GameAccessService,
     PrivacyService,
     {

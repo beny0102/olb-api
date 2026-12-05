@@ -70,6 +70,22 @@ describe.skipIf(!redisUrl)("redis realtime and login limits", () => {
     }
   });
 
+  it("checks both the publisher and the subscriber", async () => {
+    const bus = new RedisGameStreamBus(redisUrl!);
+    try {
+      await bus.start(() => undefined);
+      await expect(bus.health()).resolves.toBe(true);
+
+      const internal = bus as unknown as {
+        subscriber: ReturnType<typeof createClient>;
+      };
+      internal.subscriber.disconnect();
+      await expect(bus.health()).resolves.toBe(false);
+    } finally {
+      await bus.stop();
+    }
+  });
+
   it("shares the failed-login budget across two limiters", async () => {
     const first = new RedisLoginRateLimiter(redisUrl!, {
       windowMs: 60_000,

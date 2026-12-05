@@ -1,8 +1,16 @@
-import { Controller, Get, Inject } from "@nestjs/common";
+import { Controller, Get, Inject, Res } from "@nestjs/common";
+import type { Response } from "express";
 import { GameStreamService } from "./games/game-stream.service.js";
 import { SseConnectionsService } from "./games/sse-connections.service.js";
+import { ReadinessService } from "./health/readiness.service.js";
 import { EVENT_STORE, type EventStore } from "./store/store.js";
 
+/**
+ * `/health/live` answers while the process is running. `/health/ready` adds
+ * database, migration and realtime checks. `/health` keeps the shape older
+ * deployments and the web viewer expect, but its status code follows readiness
+ * so the Docker and compose healthchecks stop routing to a broken replica.
+ */
 @Controller("health")
 export class HealthController {
   constructor(
@@ -10,19 +18,32 @@ export class HealthController {
     @Inject(GameStreamService) private readonly stream: GameStreamService,
     @Inject(SseConnectionsService)
     private readonly connections: SseConnectionsService,
+    @Inject(ReadinessService) private readonly readiness: ReadinessService,
   ) {}
 
+  @Get("live")
+  live(): { status: "ok" } {
+    return { status: "ok" };
+  }
+
+  @Get("ready")
+  async ready(@Res({ passthrough: true }) response: Response) {
+    const report = await this.readiness.check();
+    response.status(report.ready ? 200 : 503);
+    return { status: report.ready ? "ok" : "unavailable" };
+  }
+
   @Get()
-  async check() {
-    await this.store.ping();
-    const realtimeOk = await this.stream.health();
+  async check(@Res({ passthrough: true }) response: Response) {
+    const report = await this.readiness.check();
+    response.status(report.ready ? 200 : 503);
     return {
-      status: "ok",
+      status: report.ready ? "ok" : "unavailable",
       contract: "olb.event/1",
       storage: this.store.kind,
       realtime: {
         mode: this.stream.kind,
-        connected: realtimeOk,
+        connected: report.realtime,
         sse: this.connections.snapshot(),
       },
       time: new Date().toISOString(),
