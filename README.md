@@ -671,6 +671,11 @@ using the OWASP cost (`N=131072, r=8, p=1`, about 0.3 s per verification) in a
 self-describing form, `scrypt$N=...,r=...,p=...$<saltHex>$<hashHex>`, never in
 clear text. A row written in the old three-part form still verifies and is
 re-hashed on the next successful login, so the cost increase forces no resets.
+The upgrade is a compare-and-swap against the hash that was just verified: if a
+concurrent password reset changed the row, the login fails with the generic
+`401` instead of restoring the old password. Stored cost parameters are
+validated (power-of-two `N` up to 2^20, `r`/`p` up to 32, a 64-byte key and a
+sane salt); a malformed or oversized hash fails closed without running scrypt.
 Hashing and verification run asynchronously; a login for an unknown email pays
 the same verification before the generic `401`, so response time does not
 reveal whether an account exists. No auth response includes the password hash.
@@ -745,15 +750,18 @@ curl -X POST http://localhost:3001/setup \
 `GET /setup/status` exposes only `{ "required": boolean }`, which is all the web
 wizard reads. `POST /setup` takes an advisory lock in Postgres, so two API
 replicas cannot both observe an empty user table and create a different first
-admin; the loser answers `409`. The memory store keeps a per-process queue.
+admin; the loser waits up to two seconds and answers `503`
+`setup temporarily unavailable`, and a request after setup is complete answers
+`409`. The memory store keeps a per-process queue.
 
 The token comes from `SETUP_TOKEN`, or from `deploy/.setup-token` (mode
 `0600`) when the env var is unset. On boot, if neither exists, the API
 generates 32 random bytes, writes the file and logs only its path. The scaled
 compose has no default token and refuses to start until `SETUP_TOKEN` is set.
 The token is never returned or logged, comparison is constant time, `/setup`
-allows five attempts per minute per IP, and a wrong token answers `401`. The
-attempt budget uses Redis with its own key namespace when `REDIS_URL` is set,
+allows five attempts per minute per normalized client address (IPv6 is grouped
+by `/64`, IPv4-mapped addresses fold to IPv4), and a wrong token answers `401`.
+The attempt budget uses Redis with its own key namespace when `REDIS_URL` is set,
 and stays in-process otherwise. Setup writes the organization, admin and
 membership in one Postgres transaction when the auth and league stores share
 the pool, so a failed write leaves no orphan; the memory store compensates.
@@ -786,7 +794,11 @@ characters, cannot equal the account email or its local part, and cannot be one
 of a small embedded list of common passwords; a password change revokes that
 user's sessions. Login never revalidates the policy, so an older shorter
 password keeps working until it is changed. An admin cannot disable their own
-account or remove their own last `org_admin` membership (`409`).
+account (`409`). No action may disable a user or remove a membership when that
+would leave an organization without an active `org_admin`: the check locks that
+organization's `org_admin` rows in a transaction, so concurrent
+A-removes-B / B-removes-A requests still leave one admin (`409`), and disabling
+a user checks every organization where they are an `org_admin`.
 
 | Method | Path | Body / notes |
 | --- | --- | --- |
@@ -803,8 +815,10 @@ account or remove their own last `org_admin` membership (`409`).
 `org_admin`, `competition_admin`, `team_admin`, `scorer`, `verifier` or
 `viewer`. A membership scope must belong to the caller's organization
 (competition → season → organization, team season → season → organization);
-a cross-organization scope answers `404`. A user created without memberships
-can still receive one later.
+a cross-organization scope answers `404`. A user created without memberships is
+not manageable by an `org_admin` (password reset, disable, unlock or a new
+membership answer `404`): otherwise an admin of any organization could claim an
+orphan account by resetting its password.
 
 ### Admin writes
 
@@ -816,9 +830,10 @@ throttled per address and email: five failures per fifteen-minute window, thirty
 per address. The email-only bucket adds exponential backoff across addresses:
 after five failures it blocks for 30 seconds, doubling on each further failure
 up to the 15-minute window. A blocked attempt answers `429` with
-`retryAfterSeconds`, and the API logs a `login lockout` warning with the
-account, address and remaining seconds. An `org_admin` of an organization the
-user belongs to can clear only the account bucket with
+`retryAfterSeconds`, and the API logs a structured `login_lockout` warning with
+the user id (or a short keyed pseudonym for an unknown email) and an IP prefix,
+never the raw email or address. An `org_admin` of an organization the user
+belongs to can clear only the account bucket with
 `POST /admin/users/:id/unlock`; address buckets stay in place. The backoff
 trades resistance to password spraying for availability: anyone who knows an
 email can deliberately lock that account for repeated short intervals, up to
