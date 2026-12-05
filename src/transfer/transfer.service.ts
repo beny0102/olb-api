@@ -221,15 +221,24 @@ export class TransferService {
       });
     }
 
-    const result = await this.league.transaction((store) =>
-      runLeagueImport({
+    const result = await this.league.transaction(async (store) => {
+      const lockedGames = new Set<string>();
+      // Compute the scored set under the same row locks the import update will
+      // use. An append that commits first is then visible; one that arrives
+      // later waits for this transaction and lands on the imported row.
+      const gameIds = [...new Set(bundle.games.map((game) => game.id))].sort();
+      for (const gameId of gameIds) {
+        await store.lockGame(gameId);
+        if (await this.hasEvents(gameId)) lockedGames.add(gameId);
+      }
+      return runLeagueImport({
         store,
         bundle,
         organizationId: organization.id,
         dryRun: false,
-        gamesWithEvents,
-      }),
-    );
+        gamesWithEvents: lockedGames,
+      });
+    });
     if (result.conflicts.length > 0) {
       throw this.conflictError(result.conflicts);
     }

@@ -198,4 +198,53 @@ describe.skipIf(!enabled)("Postgres league transfer", () => {
     });
     expect(reexported.body.games).toHaveLength(6);
   });
+
+  it("sees a score committed while the import waits for the game lock", async () => {
+    const game = bundle.games[0]!;
+    const client = await targetPool.connect();
+    let committed = false;
+    try {
+      await client.query("BEGIN");
+      await client.query("UPDATE games SET seq = 0 WHERE id = $1", [game.id]);
+      await client.query(
+        "INSERT INTO events (game_id, seq, body) VALUES ($1, 0, $2::jsonb)",
+        [game.id, JSON.stringify({ id: "0192f3d0-0000-7011-8000-000000000099", type: "note" })],
+      );
+
+      const changed = structuredClone(bundle);
+      changed.games[0]!.scheduledStart = "2027-01-01T00:00:00.000Z";
+      const importing = request(target.getHttpServer())
+        .post("/admin/import")
+        .set("authorization", `Bearer ${targetToken}`)
+        .send(changed)
+        .then((response) => response);
+
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      await client.query("COMMIT");
+      committed = true;
+
+      const response = await importing;
+      expect(response.status).toBe(409);
+      expect(response.body.code).toBe("import_conflicts");
+      expect(response.body.conflicts[0]).toMatchObject({
+        entity: "game",
+        id: game.id,
+      });
+      expect((await targetLeague.getGame(game.id))?.scheduledStart).toBe(
+        game.scheduledStart,
+      );
+      const stored = await targetPool.query("SELECT seq FROM games WHERE id = $1", [
+        game.id,
+      ]);
+      expect(stored.rows[0].seq).toBe(0);
+      const events = await targetPool.query(
+        "SELECT count(*)::int AS count FROM events WHERE game_id = $1",
+        [game.id],
+      );
+      expect(events.rows[0].count).toBe(1);
+    } finally {
+      if (!committed) await client.query("ROLLBACK").catch(() => undefined);
+      client.release();
+    }
+  });
 });
