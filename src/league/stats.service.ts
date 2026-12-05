@@ -1,12 +1,9 @@
 import { Inject, Injectable } from "@nestjs/common";
-import type { Event } from "@olb/contract/types";
 import {
-  appliedEvents,
-  applyEvent,
-  initialState,
-  type GameState,
-  type StoredEvent,
-} from "../domain/fold.js";
+  boxScore,
+  seasonStatsFromBoxes,
+  type LabelledBox,
+} from "@olb/contract/domain";
 import type {
   CompetitionRecord,
   RosterEntryRecord,
@@ -56,59 +53,12 @@ export interface SeasonStats extends SeasonLeaders {
   groups: StandingGroup[];
 }
 
-interface BattingTotals {
-  pa: number;
-  ab: number;
-  h: number;
-  hr: number;
-  rbi: number;
-  r: number;
-  bb: number;
-  so: number;
-  hbp: number;
-}
-
-interface PitchingTotals {
-  pitches: number;
-  so: number;
-  bb: number;
-  games: Set<string>;
-}
-
-/**
- * A play code is a hit only when it starts with `S`, `D`, `T` or `HR` and the
- * next character is not a letter. That keeps sacrifices such as `SAC` and
- * `SF` out of the hit and at-bat counts.
- */
-function isHit(code: string): boolean {
-  return /^(?:HR|[SDT](?![A-Z]))/i.test(code);
-}
-
-function isSacrifice(code: string): boolean {
-  return /^(?:SAC|SF|SH)/i.test(code);
-}
-
-function isWalk(call: string, count: { balls: number; strikes: number }): boolean {
-  return (call === "B" || call === "P" || call === "I") && count.balls >= 3;
-}
-
-function isStrikeout(call: string, count: { balls: number; strikes: number }): boolean {
-  return (
-    (call === "C" || call === "S" || call === "Q" || call === "T") && count.strikes >= 2
-  );
-}
-
-function average(hits: number, atBats: number): number | null {
-  if (atBats === 0) return null;
-  return Math.round((hits / atBats) * 1000) / 1000;
-}
-
 function publicName(entry: RosterEntryRecord): string {
   return entry.displayName || "Jugador";
 }
 
 /**
- * Season leaders are derived from the applied events of `full` games only.
+ * Season leaders are derived from the domain projection of `full` games only.
  * Summary and external games have no play-by-play, so they still count in the
  * standings but cannot contribute a batting or pitching line.
  */
@@ -137,22 +87,38 @@ export class StatsService {
       : overview.competitions;
     const refs = await this.playerIndex(competitions);
 
-    const batting = new Map<string, BattingTotals>();
-    const pitching = new Map<string, PitchingTotals>();
-
+    const boxes: LabelledBox[] = [];
     for (const game of games) {
       if (game.coverage !== "full") continue;
       const events = await this.events.listEvents(game.id, 0);
-      this.addGame(game.id, events, refs, batting, pitching);
+      boxes.push({
+        homeTeam: game.homeTeam,
+        awayTeam: game.awayTeam,
+        box: boxScore(events),
+      });
     }
 
-    const battingLeaders = [...batting.entries()]
-      .map(([playerId, totals]): BattingLeader => {
-        const ref = refs.get(playerId)!;
+    // The domain groups by team and player. The public response keeps one
+    // row per roster player, with the identity fields clients already know.
+    const totals = seasonStatsFromBoxes(boxes);
+
+    const battingLeaders = totals.batting
+      .filter((line) => refs.has(line.playerId))
+      .map((line): BattingLeader => {
+        const ref = refs.get(line.playerId)!;
         return {
           ...ref,
-          ...totals,
-          avg: average(totals.h, totals.ab),
+          pa: line.pa,
+          ab: line.ab,
+          h: line.h,
+          hr: line.hr,
+          rbi: line.rbi,
+          r: line.r,
+          bb: line.bb,
+          so: line.so,
+          hbp: line.hbp,
+          // The old projection answered null for a player with no at-bats.
+          avg: line.ab === 0 ? null : line.avg,
         };
       })
       .sort(
@@ -165,15 +131,16 @@ export class StatsService {
           a.playerId.localeCompare(b.playerId),
       );
 
-    const pitchingLeaders = [...pitching.entries()]
-      .map(([playerId, totals]): PitchingLeader => {
-        const ref = refs.get(playerId)!;
+    const pitchingLeaders = totals.pitching
+      .filter((line) => refs.has(line.playerId))
+      .map((line): PitchingLeader => {
+        const ref = refs.get(line.playerId)!;
         return {
           ...ref,
-          pitches: totals.pitches,
-          so: totals.so,
-          bb: totals.bb,
-          appearances: totals.games.size,
+          pitches: line.pitches,
+          so: line.so,
+          bb: line.bb,
+          appearances: line.games,
         };
       })
       .sort(
@@ -205,73 +172,6 @@ export class StatsService {
 
     return refs;
   }
-
-  private addGame(
-    gameId: string,
-    events: readonly StoredEvent[],
-    refs: Map<string, PlayerIdentity>,
-    batting: Map<string, BattingTotals>,
-    pitching: Map<string, PitchingTotals>,
-  ): void {
-    let state: GameState = initialState;
-
-    for (const event of appliedEvents(events) as readonly Event[]) {
-      const before = state;
-
-      if (event.type === "pitch") {
-        const { pitcher, batter, call } = event.payload;
-        const pitcherRef = refs.get(pitcher);
-        const batterRef = refs.get(batter);
-        const walk = isWalk(call, before.count);
-        const strikeout = isStrikeout(call, before.count);
-
-        if (pitcherRef) {
-          const totals = pitchingFor(pitching, pitcherRef);
-          totals.pitches += 1;
-          totals.games.add(gameId);
-          if (walk) totals.bb += 1;
-          if (strikeout) totals.so += 1;
-        }
-
-        if (batterRef) {
-          const totals = battingFor(batting, batterRef);
-          if (walk) {
-            totals.pa += 1;
-            totals.bb += 1;
-          } else if (strikeout) {
-            totals.pa += 1;
-            totals.ab += 1;
-            totals.so += 1;
-          } else if (call === "H") {
-            totals.pa += 1;
-            totals.hbp += 1;
-          }
-        }
-      } else if (event.type === "ball_in_play") {
-        const { batter, code, runsBattedIn, runnersAdvanced } = event.payload;
-        const batterRef = refs.get(batter);
-        const sacrifice = isSacrifice(code);
-        const hit = !sacrifice && isHit(code);
-
-        if (batterRef) {
-          const totals = battingFor(batting, batterRef);
-          totals.pa += 1;
-          if (!sacrifice) totals.ab += 1;
-          if (hit) totals.h += 1;
-          if (/^HR/i.test(code)) totals.hr += 1;
-          totals.rbi += runsBattedIn;
-        }
-
-        for (const advance of runnersAdvanced ?? []) {
-          if (advance.to !== "H") continue;
-          const runner = refs.get(advance.player);
-          if (runner) battingFor(batting, runner).r += 1;
-        }
-      }
-
-      state = applyEvent(state, event);
-    }
-  }
 }
 
 function identity(entry: RosterEntryRecord, teamSeason: TeamSeasonRecord): PlayerIdentity {
@@ -283,28 +183,4 @@ function identity(entry: RosterEntryRecord, teamSeason: TeamSeasonRecord): Playe
     jersey: entry.jersey,
     position: entry.primaryPosition,
   };
-}
-
-function battingFor(
-  totals: Map<string, BattingTotals>,
-  ref: PlayerIdentity,
-): BattingTotals {
-  let row = totals.get(ref.playerId);
-  if (!row) {
-    row = { pa: 0, ab: 0, h: 0, hr: 0, rbi: 0, r: 0, bb: 0, so: 0, hbp: 0 };
-    totals.set(ref.playerId, row);
-  }
-  return row;
-}
-
-function pitchingFor(
-  totals: Map<string, PitchingTotals>,
-  ref: PlayerIdentity,
-): PitchingTotals {
-  let row = totals.get(ref.playerId);
-  if (!row) {
-    row = { pitches: 0, so: 0, bb: 0, games: new Set() };
-    totals.set(ref.playerId, row);
-  }
-  return row;
 }
