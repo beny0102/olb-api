@@ -1,5 +1,7 @@
+import { userInfo } from "node:os";
 import { pathToFileURL } from "node:url";
 import type pg from "pg";
+import { isUuidV7 } from "../admin/catalog.dto.js";
 import type { StoredEvent } from "@olb/contract/domain";
 import { AuditLog } from "../audit/audit-log.service.js";
 import { PostgresAuditStore } from "../audit/audit.store.js";
@@ -23,6 +25,8 @@ import { createPool } from "../store/pg.js";
 export interface PurgeRedactedEventsOptions {
   dryRun: boolean;
   confirm: boolean;
+  /** Operator label for the audit trail; never an email or a person name. */
+  actor: string;
   gameId?: string;
 }
 
@@ -53,8 +57,13 @@ export async function purgeRedactedEvents(
       "refusing to rewrite event bodies without --confirm; re-run with --dry-run to inspect",
     );
   }
-  if (options.gameId !== undefined && !isUuid(options.gameId)) {
-    throw new Error(`--game must be a UUID, got "${options.gameId}"`);
+  if (options.gameId !== undefined && !isUuidV7(options.gameId)) {
+    throw new Error(`--game must be a UUIDv7, got "${options.gameId}"`);
+  }
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(options.actor)) {
+    throw new Error(
+      "--actor must be 1-64 characters of letters, digits, dot, underscore or dash",
+    );
   }
 
   const summary: PurgeRedactedEventsSummary = {
@@ -122,21 +131,23 @@ export async function purgeRedactedEvents(
   for (const update of updates) {
     updatedByGame.set(update.gameId, (updatedByGame.get(update.gameId) ?? 0) + 1);
   }
-  const { rows: organizationRows } = await pool.query<{
-    id: string;
-    organization_id: string | null;
-  }>(
-    `SELECT id, organization_id FROM games WHERE id = ANY($1::uuid[])`,
-    [[...updatedByGame.keys()]],
-  );
-  const organizationByGame = new Map(
-    organizationRows.map((row) => [row.id, row.organization_id]),
-  );
-
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
     await client.query(`SET LOCAL olb.event_purge = 'on'`);
+    // Resolve ownership in the same transaction and snapshot as the rewrite.
+    // An org-less game is purged and audited with organization_id NULL: the
+    // operator requested erasure for a game the catalog cannot attribute.
+    const { rows: organizationRows } = await client.query<{
+      id: string;
+      organization_id: string | null;
+    }>(
+      `SELECT id, organization_id FROM games WHERE id = ANY($1::uuid[]) FOR UPDATE`,
+      [[...updatedByGame.keys()]],
+    );
+    const organizationByGame = new Map(
+      organizationRows.map((row) => [row.id, row.organization_id]),
+    );
     for (const update of updates) {
       const { rowCount } = await client.query(
         `UPDATE events SET body = $3::jsonb WHERE game_id = $1 AND seq = $2`,
@@ -158,7 +169,11 @@ export async function purgeRedactedEvents(
         action: "event.purge",
         targetType: "game",
         targetId: gameId,
-        metadata: { events: eventCount },
+        metadata: {
+          events: eventCount,
+          actor: options.actor,
+          organization: organizationByGame.get(gameId) ?? "none",
+        },
       });
     }
     await client.query("COMMIT");
@@ -171,13 +186,7 @@ export async function purgeRedactedEvents(
   }
 }
 
-function isUuid(value: string): boolean {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-    value,
-  );
-}
-
-type ParsedArgs = PurgeRedactedEventsOptions;
+type ParsedArgs = Omit<PurgeRedactedEventsOptions, "actor"> & { actor?: string };
 
 export function parsePurgeArgs(argv: readonly string[]): ParsedArgs {
   const parsed: ParsedArgs = { dryRun: false, confirm: false };
@@ -191,6 +200,12 @@ export function parsePurgeArgs(argv: readonly string[]): ParsedArgs {
       parsed.gameId = value;
       index += 1;
     } else if (arg.startsWith("--game=")) parsed.gameId = arg.slice("--game=".length);
+    else if (arg === "--actor") {
+      const value = argv[index + 1];
+      if (value === undefined) throw new Error("--actor requires a value");
+      parsed.actor = value;
+      index += 1;
+    } else if (arg.startsWith("--actor=")) parsed.actor = arg.slice("--actor=".length);
     else throw new Error(`unknown argument: ${arg}`);
   }
   return parsed;
@@ -200,9 +215,10 @@ async function main(): Promise<void> {
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL is required");
   const options = parsePurgeArgs(process.argv.slice(2));
+  const actor = options.actor ?? userInfo().username;
   const pool = createPool(url);
   try {
-    const summary = await purgeRedactedEvents(pool, options);
+    const summary = await purgeRedactedEvents(pool, { ...options, actor });
     const verb = options.dryRun ? "would purge" : "purged";
     console.log(
       `${verb} ${summary.eventsUpdated} event(s) in ${summary.gamesScanned} game(s); ` +

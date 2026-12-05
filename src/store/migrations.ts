@@ -311,6 +311,14 @@ CREATE TRIGGER team_seasons_memberships_cleanup
   {
     version: "005e_game_seq",
     sql: `
+-- Existing deployments may carry a games.seq that drifted before the guard;
+-- reconcile it with the log before the trigger starts rejecting writes.
+UPDATE games g
+SET seq = COALESCE((SELECT max(e.seq) FROM events e WHERE e.game_id = g.id), -1)
+WHERE g.seq IS DISTINCT FROM COALESCE(
+  (SELECT max(e.seq) FROM events e WHERE e.game_id = g.id), -1
+);
+
 -- games.seq is the next-sequence cache. Derive it from the log on insert so a
 -- direct writer cannot leave it behind, and reject moves that would lower it.
 CREATE OR REPLACE FUNCTION olb_sync_game_seq() RETURNS trigger
@@ -369,6 +377,31 @@ CREATE INDEX IF NOT EXISTS audit_log_organization_time
   ON audit_log (organization_id, occurred_at DESC, id DESC);
 
 CREATE INDEX IF NOT EXISTS audit_log_time ON audit_log (occurred_at);
+
+-- Audit rows are append-only like events. Retention tooling may opt in with
+-- SET LOCAL olb.audit_purge = 'on' inside its own reviewed transaction.
+CREATE OR REPLACE FUNCTION olb_reject_audit_mutation() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_setting('olb.audit_purge', true) = 'on' THEN
+    IF TG_OP = 'UPDATE' THEN RETURN NEW; END IF;
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NULL;
+  END IF;
+  RAISE EXCEPTION 'audit_log is append-only'
+    USING ERRCODE = 'integrity_constraint_violation';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS audit_log_no_update_delete ON audit_log;
+CREATE TRIGGER audit_log_no_update_delete
+  BEFORE UPDATE OR DELETE ON audit_log
+  FOR EACH ROW EXECUTE FUNCTION olb_reject_audit_mutation();
+
+DROP TRIGGER IF EXISTS audit_log_no_truncate ON audit_log;
+CREATE TRIGGER audit_log_no_truncate
+  BEFORE TRUNCATE ON audit_log
+  FOR EACH STATEMENT EXECUTE FUNCTION olb_reject_audit_mutation();
 `,
   },
 ];
@@ -386,16 +419,42 @@ const MIGRATION_LOCK_KEY = 730124001;
  * DDL and leaves no version row behind.
  */
 export function migrationChecksum(sql: string): string {
+  // Formatting edits to an already-applied migration must not brick startup.
+  // Whitespace is normalised, but every SQL token remains part of the hash.
+  const normalised = sql.replace(/\s+/g, " ").trim();
+  return createHash("sha256").update(normalised, "utf8").digest("hex");
+}
+
+function rawMigrationChecksum(sql: string): string {
   return createHash("sha256").update(sql, "utf8").digest("hex");
 }
+
+const sleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms));
 
 export async function runMigrations(pool: pg.Pool): Promise<string[]> {
   const client = await pool.connect();
   try {
-    // A waiting DDL statement must not block API startup forever. Ten seconds
-    // is long enough for a healthy lock hand-off and fails visibly otherwise.
+    // Replicas may boot together and one may hold the advisory lock for a
+    // while. Wait up to a minute instead of failing instantly, then fail
+    // clearly rather than block startup forever.
+    let locked = false;
+    for (let attempt = 0; attempt < 60 && !locked; attempt += 1) {
+      const result = await client.query<{ locked: boolean }>(
+        `SELECT pg_try_advisory_lock($1) AS locked`,
+        [MIGRATION_LOCK_KEY],
+      );
+      locked = result.rows[0]?.locked === true;
+      if (!locked) await sleep(1_000);
+    }
+    if (!locked) {
+      throw new Error(
+        "could not acquire the migration lock within 60s; another migration run is stuck",
+      );
+    }
+
+    // DDL lock timeout only; the advisory lock above has its own bounded wait.
     await client.query(`SET lock_timeout = '10s'`);
-    await client.query(`SELECT pg_advisory_lock($1)`, [MIGRATION_LOCK_KEY]);
     await client.query(
       `CREATE TABLE IF NOT EXISTS schema_migrations (
          version text PRIMARY KEY,
@@ -405,6 +464,7 @@ export async function runMigrations(pool: pg.Pool): Promise<string[]> {
     await client.query(
       `ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS checksum text`,
     );
+    await client.query(`RESET lock_timeout`);
 
     // Re-read after taking the lock: another replica may have applied the
     // whole set while this process was waiting.
@@ -412,6 +472,12 @@ export async function runMigrations(pool: pg.Pool): Promise<string[]> {
       `SELECT version, checksum FROM schema_migrations`,
     );
     const byVersion = new Map(MIGRATIONS.map((migration) => [migration.version, migration]));
+    const missingChecksums = rows.filter((row) => row.checksum === null).length;
+    if (missingChecksums > 0) {
+      process.stderr.write(
+        `olb-api migrations: baselining checksums for ${missingChecksums} migrations\n`,
+      );
+    }
     for (const row of rows) {
       const migration = byVersion.get(row.version);
       if (!migration) {
@@ -429,7 +495,10 @@ export async function runMigrations(pool: pg.Pool): Promise<string[]> {
           `UPDATE schema_migrations SET checksum = $2 WHERE version = $1`,
           [row.version, expected],
         );
-      } else if (row.checksum !== expected) {
+      } else if (
+        row.checksum !== expected &&
+        row.checksum !== rawMigrationChecksum(migration.sql)
+      ) {
         throw new Error(
           `migration ${row.version} changed after it was applied ` +
             `(ledger ${row.checksum}, code ${expected}). Add a new migration instead; ` +
@@ -445,6 +514,7 @@ export async function runMigrations(pool: pg.Pool): Promise<string[]> {
 
       try {
         await client.query("BEGIN");
+        await client.query(`SET LOCAL lock_timeout = '10s'`);
         await client.query(migration.sql);
         await client.query(
           `INSERT INTO schema_migrations (version, checksum) VALUES ($1, $2)`,

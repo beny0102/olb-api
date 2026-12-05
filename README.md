@@ -31,7 +31,9 @@ npm start
 
 Without `DATABASE_URL` the API uses an in-memory store. It is the default so
 that `npm test` and a first run need no services, and it loses everything on
-restart.
+restart. Use it for development and tests only: database cascades, polymorphic
+membership cleanup, append-only triggers and migration checks are Postgres
+behaviour, and the memory store approximates them in process where practical.
 
 With Postgres:
 
@@ -395,17 +397,22 @@ is an operator procedure, not an API endpoint:
 
 ```bash
 npm run build
-DATABASE_URL=... npm run events:purge-redacted -- --dry-run
-DATABASE_URL=... npm run events:purge-redacted -- --game <game-id> --confirm
+DATABASE_URL=... npm run events:purge-redacted -- --dry-run --actor deploy-1
+DATABASE_URL=... npm run events:purge-redacted -- --game <game-id> --actor deploy-1 --confirm
 ```
 
 The script rewrites only the fields listed in `event_redactions`, inside one
 transaction with `SET LOCAL olb.event_purge = 'on'` so the append-only trigger
 allows the controlled update. It refuses to write without `--confirm`; the dry
 run prints how many events would change and writes nothing. Each purged game
-also gets an `event.purge` row in `audit_log` with the event count and no field
-values or free text. Scores and stats do not change because the fold never
-reads free text.
+also gets an `event.purge` row in `audit_log` with the event count, the
+`--actor` operator label (defaults to the OS user) and no field values or free
+text. Scores and stats do not change because the fold never reads free text.
+Games without an organisation are purged too and audited with a null
+`organization_id` plus `"organization":"none"` in the metadata; this is the
+documented choice for legacy or detached games. Redactions created while the
+script runs are not seen by that run: run it again after the redaction burst
+to erase them.
 
 Run it when a legal erasure request must remove the stored value, not merely
 hide it. Backups are immutable copies: the original remains in every dump until
@@ -413,6 +420,12 @@ that dump is rotated out. After a purge, delete or expire the affected backups
 per the retention policy in "Backups and restore", and record which dumps were
 destroyed. Erasure is not complete while a backup with the original value is
 still restorable.
+
+The purge setting prevents accidental mutation; it is not a security boundary.
+Anyone who holds the application database credentials can set
+`olb.event_purge` and rewrite events. Database role separation (an API role
+without `UPDATE`/`DELETE` on `events` and without the setting) is planned for
+Phase 7 and is not implemented here.
 
 ## Deploy (local/tailnet)
 
