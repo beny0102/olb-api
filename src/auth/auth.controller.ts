@@ -5,6 +5,7 @@ import {
   HttpCode,
   Inject,
   Ip,
+  Logger,
   Post,
   UnauthorizedException,
   UseGuards,
@@ -25,6 +26,8 @@ function loginEmail(body: unknown): string {
 
 @Controller("auth")
 export class AuthController {
+  private readonly logger = new Logger(AuthController.name);
+
   constructor(
     @Inject(AuthService) private readonly auth: AuthService,
     @Inject(LOGIN_RATE_LIMITER)
@@ -43,6 +46,14 @@ export class AuthController {
     } catch (error) {
       if (error instanceof UnauthorizedException) {
         await this.limiter.recordFailure(ip, email);
+        const backoffMs = await this.limiter.accountLockRemainingMs(email);
+        if (backoffMs > 0) {
+          const account = email.trim().toLowerCase();
+          const retryAfterSeconds = Math.max(1, Math.ceil(backoffMs / 1000));
+          this.logger.warn(
+            `login lockout account=${account} ip=${ip} retryAfterSeconds=${retryAfterSeconds}`,
+          );
+        }
       }
       throw error;
     }

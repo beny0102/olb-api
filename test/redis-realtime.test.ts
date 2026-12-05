@@ -146,6 +146,37 @@ describe.skipIf(!redisUrl)("redis realtime and login limits", () => {
     }
   });
 
+  it("clears only the account lock when an admin unlocks it", async () => {
+    const limiter = new RedisLoginRateLimiter(redisUrl!, {
+      windowMs: 60_000,
+      maxPerIdentity: 100,
+      maxPerIp: 100,
+      maxPerAccount: 1,
+      accountBackoffMs: 60_000,
+    });
+    const email = `redis-unlock-${Date.now()}@example.test`;
+    const blockedIp = "198.51.100.88";
+    const unlockedIp = "198.51.100.89";
+
+    try {
+      await limiter.start();
+      await limiter.recordFailure(blockedIp, email);
+
+      await expect(limiter.accountLockRemainingMs(email)).resolves.toBeGreaterThan(0);
+      await expect(
+        limiter.assertAllowed(unlockedIp, email),
+      ).rejects.toBeInstanceOf(HttpException);
+
+      await limiter.clearAccountLock(email);
+      await expect(limiter.accountLockRemainingMs(email)).resolves.toBe(0);
+      await expect(
+        limiter.assertAllowed(unlockedIp, email),
+      ).resolves.toBeUndefined();
+    } finally {
+      await limiter.stop().catch(() => undefined);
+    }
+  });
+
   it("shares the per-account backoff across addresses and limiters", async () => {
     const options = {
       windowMs: 60_000,

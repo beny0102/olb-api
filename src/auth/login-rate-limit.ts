@@ -37,6 +37,10 @@ export interface LoginRateLimiterContract {
   assertAllowed(ip: string, email: string, now?: number): Promise<void>;
   recordFailure(ip: string, email: string, now?: number): Promise<void>;
   recordSuccess(ip: string, email: string): Promise<void>;
+  /** Remaining account-only cooldown, zero when the account is not locked. */
+  accountLockRemainingMs(email: string, now?: number): Promise<number>;
+  /** Admin action: clears the account and block buckets, leaving IP buckets. */
+  clearAccountLock(email: string): Promise<void>;
   health(): Promise<boolean>;
   stop(): Promise<void>;
 }
@@ -131,6 +135,15 @@ export class LoginRateLimiter implements LoginRateLimiterContract {
   async recordSuccess(ip: string, email: string): Promise<void> {
     this.identities.delete(this.identityKey(ip, email));
     this.addresses.delete(ip);
+    this.accounts.delete(normalizeEmail(email));
+  }
+
+  async accountLockRemainingMs(email: string, now = Date.now()): Promise<number> {
+    const account = this.accounts.get(normalizeEmail(email));
+    return account && account.blockedUntil > now ? account.blockedUntil - now : 0;
+  }
+
+  async clearAccountLock(email: string): Promise<void> {
     this.accounts.delete(normalizeEmail(email));
   }
 
@@ -306,6 +319,17 @@ export class RedisLoginRateLimiter implements LoginRateLimiterContract, OnModule
         this.accountKey(email),
         this.blockKey(email),
       ]),
+    );
+  }
+
+  async accountLockRemainingMs(email: string): Promise<number> {
+    const ttl = await this.withRedis(() => this.client.pTTL(this.blockKey(email)));
+    return ttl > 0 ? ttl : 0;
+  }
+
+  async clearAccountLock(email: string): Promise<void> {
+    await this.withRedis(() =>
+      this.client.del([this.accountKey(email), this.blockKey(email)]),
     );
   }
 

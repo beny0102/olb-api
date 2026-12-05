@@ -28,6 +28,10 @@ import {
   MAX_PASSWORD_LENGTH,
 } from "../auth/credentials.js";
 import { hashPassword } from "../auth/passwords.js";
+import {
+  LOGIN_RATE_LIMITER,
+  type LoginRateLimiterContract,
+} from "../auth/login-rate-limit.js";
 import type { AuthContext } from "../auth/auth.service.js";
 import { uuidv7 } from "../domain/uuid7.js";
 import { LEAGUE_STORE, type LeagueStore } from "../store/league.store.js";
@@ -83,6 +87,8 @@ export class UsersService {
     @Inject(AUTH_STORE) private readonly auth: AuthStore,
     @Inject(LEAGUE_STORE) private readonly league: LeagueStore,
     @Inject(MembershipScopeService) private readonly scopes: MembershipScopeService,
+    @Inject(LOGIN_RATE_LIMITER)
+    private readonly loginLimiter: LoginRateLimiterContract,
     @Optional() @Inject(PG_POOL) private readonly pool: pg.Pool | null = null,
   ) {}
 
@@ -225,6 +231,17 @@ export class UsersService {
     }
     const sessionsRevoked = await this.auth.revokeSessionsByUser(user.id);
     return { updated: true, sessionsRevoked };
+  }
+
+  /** Clears the per-account login cooldown for a user of the caller's organization. */
+  async unlockUser(
+    auth: AuthContext,
+    id: string,
+  ): Promise<{ unlocked: true; userId: string }> {
+    const organizationId = this.callerOrganization(auth);
+    const user = await this.requireManagedUser(organizationId, id);
+    await this.loginLimiter.clearAccountLock(user.email);
+    return { unlocked: true, userId: user.id };
   }
 
   async listMemberships(

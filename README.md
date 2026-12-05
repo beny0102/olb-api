@@ -538,10 +538,12 @@ The token comes from `SETUP_TOKEN`, or from `deploy/.setup-token` (mode
 generates 32 random bytes, writes the file and logs only its path. The scaled
 compose has no default token and refuses to start until `SETUP_TOKEN` is set.
 The token is never returned or logged, comparison is constant time, `/setup`
-allows five attempts per minute per IP, and a wrong token answers `401`. If the
-admin cannot be created after the organization row, the organization is deleted
-again, so no orphan is left behind. After a successful setup the endpoint
-answers `409` even with the right token.
+allows five attempts per minute per IP, and a wrong token answers `401`. The
+attempt budget uses Redis with its own key namespace when `REDIS_URL` is set,
+and stays in-process otherwise. Setup writes the organization, admin and
+membership in one Postgres transaction when the auth and league stores share
+the pool, so a failed write leaves no orphan; the memory store compensates.
+After a successful setup the endpoint answers `409` even with the right token.
 
 The CLI uses the same public endpoint:
 
@@ -578,6 +580,7 @@ account or remove their own last `org_admin` membership (`409`).
 | POST | `/admin/users` | `{email,name,password,memberships?}` → `{user,memberships}` |
 | PATCH | `/admin/users/:id` | `{name?,email?,status?}` (`active`/`disabled`) |
 | POST | `/admin/users/:id/password` | `{password}`; revokes that user's sessions |
+| POST | `/admin/users/:id/unlock` | clears the account's login backoff → `{unlocked:true,userId}` |
 | GET | `/admin/memberships` | optional `?userId=` filter |
 | POST | `/admin/memberships` | `{userId,scopeType,scopeId,role}` |
 | DELETE | `/admin/memberships/:id` | revoke one membership |
@@ -599,9 +602,16 @@ throttled per address and email: five failures per fifteen-minute window, thirty
 per address. The email-only bucket adds exponential backoff across addresses:
 after five failures it blocks for 30 seconds, doubling on each further failure
 up to the 15-minute window. A blocked attempt answers `429` with
-`retryAfterSeconds`. The default `basic` limiter is in-process and assumes one
-API replica; the scaled deployment sets `REDIS_URL` and shares all buckets
-across replicas (ADR 0011).
+`retryAfterSeconds`, and the API logs a `login lockout` warning with the
+account, address and remaining seconds. An `org_admin` of an organization the
+user belongs to can clear only the account bucket with
+`POST /admin/users/:id/unlock`; address buckets stay in place. The backoff
+trades resistance to password spraying for availability: anyone who knows an
+email can deliberately lock that account for repeated short intervals, up to
+15 minutes. Admins can unlock it, and the alternative (no per-account bucket)
+lets a distributed attack test many passwords against one account. The default
+`basic` limiter is in-process and assumes one API replica; the scaled
+deployment sets `REDIS_URL` and shares all buckets across replicas (ADR 0011).
 
 | Method | Path | Required scope |
 | --- | --- | --- |
