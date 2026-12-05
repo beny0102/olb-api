@@ -168,6 +168,24 @@ describe("league export", () => {
     }
   });
 
+  it("refuses an export whose stored organization slug is not kebab-case", async () => {
+    const league = source.get<LeagueStore>(LEAGUE_STORE);
+    const organization = (await league.listOrganizations()).find(
+      (row) => row.id === SEED_ORGANIZATION_ID,
+    );
+    if (!organization) throw new Error("seed organization missing");
+    try {
+      await league.updateOrganization({ ...organization, slug: "Liga Metropolitana" });
+      const response = await request(source.getHttpServer())
+        .get("/admin/export")
+        .set("authorization", `Bearer ${sourceAdminToken}`)
+        .expect(400);
+      expect(response.body.code).toBe("invalid_slug");
+    } finally {
+      await league.updateOrganization(organization);
+    }
+  });
+
   it("includes full names and consent records only in an identified export", async () => {
     const league = source.get<LeagueStore>(LEAGUE_STORE);
     const defaultBundle = await getBundle();

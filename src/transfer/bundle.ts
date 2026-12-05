@@ -23,6 +23,7 @@ import {
   ROSTER_STATUSES,
   SEASON_STATUSES,
 } from "../admin/catalog.dto.js";
+import { isSlug } from "../slug.js";
 import type {
   CompetitionKind,
   GameCoverage,
@@ -127,8 +128,6 @@ export interface LeagueBundle {
   consents: LeagueBundleConsent[];
 }
 
-const ORGANIZATION_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-
 function requiredNullableString(
   body: Record<string, unknown>,
   key: string,
@@ -187,7 +186,7 @@ export function parseLeagueBundle(body: unknown): LeagueBundle {
 
   const organizationInput = assertObject(input.organization);
   const slug = requiredString(organizationInput, "slug", MAX_SLUG);
-  if (!ORGANIZATION_SLUG.test(slug)) {
+  if (!isSlug(slug)) {
     throw new BadRequestException("organization.slug must be a lowercase kebab-case slug");
   }
   const organization: LeagueBundleOrganization = {

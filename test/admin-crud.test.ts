@@ -146,6 +146,12 @@ describe("admin catalog CRUD", () => {
     await patch(`/admin/organizations/${UNKNOWN_ID}`, adminToken, {
       name: "No existe",
     }).expect(404);
+    const invalidOrganizationSlug = await patch(
+      `/admin/organizations/${SEED_ORGANIZATION_ID}`,
+      adminToken,
+      { slug: "Liga Metropolitana" },
+    ).expect(400);
+    expect(invalidOrganizationSlug.body.code).toBe("invalid_slug");
     await patch(`/admin/organizations/${SEED_ORGANIZATION_ID}`, adminToken, {
       slug: "otra-liga",
     }).expect(409);
@@ -291,6 +297,13 @@ describe("admin catalog CRUD", () => {
   });
 
   it("patches teams and enforces global slug uniqueness", async () => {
+    const invalidTeamSlug = await post("/admin/teams", adminToken, {
+      organizationId: SEED_ORGANIZATION_ID,
+      name: "Equipo Inválido",
+      slug: "Equipo Inválido",
+    }).expect(400);
+    expect(invalidTeamSlug.body.code).toBe("invalid_slug");
+
     const created = await post("/admin/teams", adminToken, {
       organizationId: SEED_ORGANIZATION_ID,
       name: "Equipo Patch",
@@ -313,6 +326,10 @@ describe("admin catalog CRUD", () => {
     await patch(`/admin/teams/${UNKNOWN_ID}`, adminToken, {
       name: "No existe",
     }).expect(404);
+    const invalidPatch = await patch(`/admin/teams/${teamPatchId}`, adminToken, {
+      slug: "Equipo Patch",
+    }).expect(400);
+    expect(invalidPatch.body.code).toBe("invalid_slug");
     await patch(`/admin/teams/${teamPatchId}`, adminToken, {
       slug: "equipo-conflicto",
     }).expect(409);

@@ -11,6 +11,7 @@ import { AuditLog } from "../audit/audit-log.service.js";
 import { hasOrgAdmin } from "../auth/scopes.js";
 import type { AuthContext } from "../auth/auth.service.js";
 import { isUuidV7 } from "../admin/catalog.dto.js";
+import { assertSlug } from "../slug.js";
 import {
   LEAGUE_STORE,
   type LeagueGameRecord,
@@ -171,8 +172,9 @@ export class TransferService {
       return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
     });
 
+    const fileName = `${assertSlug(organization.slug, "organization slug")}-league.json`;
     const result: LeagueExportResult = {
-      fileName: `${organization.slug}-league.json`,
+      fileName,
       bundle: {
         format: LEAGUE_BUNDLE_FORMAT,
         exportedAt: new Date().toISOString(),

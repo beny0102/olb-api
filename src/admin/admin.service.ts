@@ -12,6 +12,7 @@ import { AuditLog } from "../audit/audit-log.service.js";
 import type { AuthContext } from "../auth/auth.service.js";
 import { uuidv7 } from "../domain/uuid7.js";
 import { apiError } from "../errors/api-error.js";
+import { assertSlug } from "../slug.js";
 import {
   hasCompetitionAdmin,
   hasOrgAdmin,
@@ -161,7 +162,10 @@ export class AdminService {
     assertKnownFields(input, ["name", "slug"]);
 
     const name = valueOr(patchString(input, "name"), organization.name);
-    const slug = valueOr(patchString(input, "slug", MAX_SLUG), organization.slug);
+    const slug = assertSlug(
+      valueOr(patchString(input, "slug", MAX_SLUG), organization.slug),
+      "slug",
+    );
 
     // The unique index is the authority; a concurrent writer cannot slip
     // between a check and this update. The exception filter maps 23505 to 409.
@@ -361,7 +365,7 @@ export class AdminService {
     await this.requireOrganization(organizationId);
     this.scopes.assertOrgAdmin(auth, organizationId);
 
-    const slug = requiredString(input, "slug", MAX_SLUG);
+    const slug = assertSlug(requiredString(input, "slug", MAX_SLUG), "slug");
 
     // `teams.slug` is unique; the filter answers 409 without a read-then-write.
     return this.league.upsertTeam({
@@ -382,7 +386,10 @@ export class AdminService {
     assertKnownFields(input, ["name", "slug", "abbreviation"]);
 
     const name = valueOr(patchString(input, "name"), team.name);
-    const slug = valueOr(patchString(input, "slug", MAX_SLUG), team.slug);
+    const slug = assertSlug(
+      valueOr(patchString(input, "slug", MAX_SLUG), team.slug),
+      "slug",
+    );
     const abbreviation = valueOr(
       patchNullableString(input, "abbreviation", MAX_ABBREVIATION),
       team.abbreviation,
