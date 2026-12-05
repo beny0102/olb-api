@@ -4,9 +4,11 @@
 #   ./deploy/restore.sh deploy/backups/olb-20261105-030000.dump --db olb_restore_test
 #   RESTORE_DB=olb_restore_test ./deploy/restore.sh deploy/backups/olb-20261105-030000.dump
 #   ./deploy/restore.sh dump.dump --db olb --force
+#   BACKUP_AGE_IDENTITY=key.txt ./deploy/restore.sh olb-20261105-030000.dump.age --db olb_restore_test
 #
 # The live `olb` database is never overwritten unless --force is passed.
 set -euo pipefail
+umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 COMPOSE_FILE="${COMPOSE_FILE:-$SCRIPT_DIR/docker-compose.yml}"
@@ -23,7 +25,9 @@ POSTGRES_DB="${POSTGRES_DB:-olb}"
 RESTORE_DB="${RESTORE_DB:-}"
 RESTORE_CONTAINER="${RESTORE_CONTAINER:-}"
 RESTORE_FILE="${RESTORE_FILE:-}"
+BACKUP_AGE_IDENTITY="${BACKUP_AGE_IDENTITY:-}"
 FORCE=0
+decrypted=""
 
 usage() {
   cat <<'EOF'
@@ -36,11 +40,12 @@ Options:
   -h, --help         Show this help
 
 Environment:
-  RESTORE_DB         Same as --db
-  RESTORE_CONTAINER  Same as --container
-  RESTORE_FILE       Dump path, when it is not the first argument
-  POSTGRES_USER      Database user (default: postgres)
-  POSTGRES_DB        Live database name guarded by --force (default: olb)
+  RESTORE_DB            Same as --db
+  RESTORE_CONTAINER     Same as --container
+  RESTORE_FILE          Dump path, when it is not the first argument
+  BACKUP_AGE_IDENTITY   age identity file, required for a .dump.age backup
+  POSTGRES_USER         Database user (default: postgres)
+  POSTGRES_DB           Live database name guarded by --force (default: olb)
 EOF
 }
 
@@ -101,6 +106,33 @@ if [[ "$RESTORE_DB" == "$POSTGRES_DB" && "$FORCE" != "1" ]]; then
   exit 1
 fi
 
+cleanup() {
+  if [[ -n "$decrypted" ]]; then
+    rm -f "$decrypted"
+  fi
+}
+trap cleanup EXIT
+
+restore_input="$RESTORE_FILE"
+if [[ "$RESTORE_FILE" == *.age ]]; then
+  if [[ -z "$BACKUP_AGE_IDENTITY" ]]; then
+    echo "BACKUP_AGE_IDENTITY is required to restore $RESTORE_FILE" >&2
+    exit 1
+  fi
+  if [[ ! -f "$BACKUP_AGE_IDENTITY" ]]; then
+    echo "age identity file not found: $BACKUP_AGE_IDENTITY" >&2
+    exit 1
+  fi
+  if ! command -v age >/dev/null 2>&1; then
+    echo "the backup is encrypted but the age command is not installed" >&2
+    exit 1
+  fi
+  decrypted="$(mktemp "${TMPDIR:-/tmp}/olb-restore.XXXXXX")"
+  echo "decrypting $RESTORE_FILE..."
+  age -d -i "$BACKUP_AGE_IDENTITY" "$RESTORE_FILE" > "$decrypted"
+  restore_input="$decrypted"
+fi
+
 run_psql() {
   if [[ -n "$RESTORE_CONTAINER" ]]; then
     docker exec -i "$RESTORE_CONTAINER" psql -U "$POSTGRES_USER" -v ON_ERROR_STOP=1 "$@"
@@ -134,7 +166,7 @@ else
 fi
 
 echo "restoring $RESTORE_FILE into $RESTORE_DB..."
-run_pg_restore < "$RESTORE_FILE"
+run_pg_restore < "$restore_input"
 
 tables="$(run_psql -d "$RESTORE_DB" -tAc \
   "SELECT count(*) FROM information_schema.tables \
