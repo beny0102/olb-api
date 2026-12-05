@@ -1,4 +1,20 @@
+# Ignore rules for a build that uses this repository as its context.
+# The canonical images use the workspace root as context; the matching
+# workspace.dockerignore lives in olb-whitepaper/docker/.
 node_modules
 dist
+coverage
+test-results
+.next
 .env
+.env.*
+!.env.example
+!.env.scaled.example
 *.log
+deploy/.env
+deploy/.setup-token
+deploy/backups
+deploy/logs
+deploy/run
+deploy/caddy-root.crt
+.git

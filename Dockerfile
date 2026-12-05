@@ -2,7 +2,7 @@
 
 # Build context is the workspace root (~/work/olb), because @olb/contract is a
 # `file:../olb-contract` dependency and must be visible next to this repository.
-FROM node:22-alpine AS build
+FROM node:24-alpine AS build
 WORKDIR /app
 
 COPY olb-contract ./olb-contract
@@ -15,7 +15,7 @@ COPY olb-api/tsconfig.json olb-api/tsconfig.build.json ./olb-api/
 COPY olb-api/src ./olb-api/src
 RUN npm run build --prefix olb-api
 
-FROM node:22-alpine AS runtime
+FROM node:24-alpine AS runtime
 ENV NODE_ENV=production \
     PORT=3001
 WORKDIR /app
