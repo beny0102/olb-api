@@ -76,7 +76,7 @@ async function json(path, options = {}, baseUrl = BASE_URLS[0]) {
     },
   });
   const text = await response.text();
-  let body = null;
+  let body;
   try {
     body = text ? JSON.parse(text) : null;
   } catch {

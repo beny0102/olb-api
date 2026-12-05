@@ -38,7 +38,6 @@ let app: INestApplication;
 let adminToken: string;
 let norteToken: string;
 let tiburonesToken: string;
-let verifierToken: string;
 let noMemberToken: string;
 let events: EventStore;
 

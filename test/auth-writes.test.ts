@@ -3,7 +3,6 @@ import { Test } from "@nestjs/testing";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AppModule } from "../src/app.module.js";
-import { seedAuth } from "../src/auth/auth-seed.js";
 import { AUTH_STORE, type AuthStore } from "../src/auth/auth.store.js";
 import { hashPassword } from "../src/auth/passwords.js";
 import { GameNotFoundFilter } from "../src/filters/game-not-found.filter.js";

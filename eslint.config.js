@@ -18,5 +18,18 @@ export default [
     languageOptions: {
       globals: { ...globals.node },
     },
+    rules: {
+      // Underscore marks a parameter or binding that the signature or the
+      // rest-sibling idiom requires but the body does not read.
+      "@typescript-eslint/no-unused-vars": [
+        "error",
+        {
+          argsIgnorePattern: "^_",
+          varsIgnorePattern: "^_",
+          caughtErrorsIgnorePattern: "^_",
+          ignoreRestSiblings: true,
+        },
+      ],
+    },
   },
 ];
