@@ -60,3 +60,19 @@ export function createPool(
 export function poolSslOptions(env: NodeJS.ProcessEnv = process.env): pg.PoolConfig["ssl"] {
   return pgSsl(env);
 }
+
+/**
+ * True when the database is reachable over a network path that should be
+ * encrypted. Unix sockets and loopback addresses are local by construction.
+ */
+export function databaseUrlNeedsTls(url: string): boolean {
+  let hostname: string;
+  try {
+    hostname = new URL(url).hostname;
+  } catch {
+    return true;
+  }
+  if (hostname === "") return false;
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return !(host === "localhost" || host === "127.0.0.1" || host === "::1");
+}

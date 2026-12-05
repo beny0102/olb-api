@@ -240,7 +240,8 @@ outside this phase. Measure the current shape with
 
 `006_audit_log` stores one row per sensitive operation: `consent.grant`,
 `consent.revoke`, `event.purge`, `event.redact`, `export.identified`,
-`guardian.erase`, `player.delete`, `player.force_delete` and `user.unlock`.
+`game.delete`, `guardian.erase`, `league.import`, `player.delete`,
+`player.force_delete`, `search.free_text` and `user.unlock`.
 Rows carry the actor,
 the owning organization, the action, a target and a small JSON metadata object;
 names, emails, guardian details, free text and reasons are never copied into
@@ -272,6 +273,14 @@ Audit rows are not pruned automatically and are not part of player erasure.
 Include the table in backups. If a legal retention window requires deletion,
 archive the rows first and treat removing them as an explicit operator action,
 because the table is evidence of past access and consent changes.
+
+`audit_log` rejects `UPDATE`, `DELETE` and `TRUNCATE` unless the transaction sets
+`SET LOCAL olb.audit_purge = 'on'`, mirroring the event-log guard. The actors and
+organizations it references are stored as plain UUIDs without foreign keys, so
+deleting a user or an organization never removes or blocks its audit history.
+The setting prevents accidental mutation; it is not a security boundary. Anyone
+who holds the application database credentials can set it. Database role
+separation is planned for Phase 7 and is not implemented here.
 
 Request bodies are validated in explicit helpers (`parseForce`, UUIDv7 checks,
 event parsing through `@olb/contract`, and the per-field parsers in each
@@ -361,9 +370,12 @@ The API applies pending migrations at startup and `npm run db:migrate`
 migration rolls back its DDL and leaves no ledger row, so it can be fixed and
 retried. `schema_migrations` stores a SHA-256 checksum of each applied
 migration; startup fails with the version name if the SQL file changed after it
-was applied. Add a new `005x_*` migration instead of editing a shipped one. The
-migration lock has a 10 second `lock_timeout`, so a stuck DDL statement fails
-loudly instead of hanging a replica boot.
+was applied. The `005*` and `006` migrations were edited in place while this
+branch was unreleased; once the branch is merged, every applied migration is
+frozen and changes require a new version. Add a new `005x_*` or later migration
+instead of editing a shipped one. The migration lock has a 10 second
+`lock_timeout`, so a stuck DDL statement fails loudly instead of hanging a
+replica boot.
 
 `games.seq` stays a stored high-water mark rather than a value recomputed on
 every read: `lastSeq` is part of the game response and the append path already
@@ -387,7 +399,7 @@ if the build expects it.
 | `005c_session_expiry` | `sessions(expires_at)` index. | `DROP INDEX sessions_expires_at;` |
 | `005d_membership_cleanup` | Removes polymorphic memberships when their scope row is deleted. | `DROP TRIGGER organizations_memberships_cleanup ON organizations; DROP TRIGGER competitions_memberships_cleanup ON competitions; DROP TRIGGER team_seasons_memberships_cleanup ON team_seasons; DROP FUNCTION olb_delete_scope_memberships();` |
 | `005e_game_seq` | Derives `games.seq` from inserted events and rejects decreases. | `DROP TRIGGER games_seq_monotonic ON games; DROP FUNCTION olb_guard_game_seq(); DROP TRIGGER events_sync_game_seq ON events; DROP FUNCTION olb_sync_game_seq();` |
-| `006_audit_log` | `audit_log` table and organization/time indexes. | `DROP TABLE audit_log;` |
+| `006_audit_log` | `audit_log` table, organization/time indexes, and append-only triggers (`olb.audit_purge='on'` bypass). Actor and organization UUIDs have no foreign keys so history outlives subjects. | `DROP TABLE audit_log; DROP FUNCTION olb_reject_audit_mutation();` |
 
 ### Event purges
 
@@ -588,6 +600,11 @@ trust store. `PGSSL_CA=/path/to/ca.pem` adds a private CA. Setting
 disposable local database that cannot present a valid certificate, and it makes
 the connection vulnerable to a machine-in-the-middle. The API refuses to start
 when `PGSSL_CA` points at a file it cannot read.
+
+Production deployments should enable `PGSSL` whenever the database host is not
+loopback; TLS on the public proxy does not protect the API-to-Postgres hop. In
+`NODE_ENV=production` the API logs a startup warning when `PGSSL` is off and the
+`DATABASE_URL` host is not `localhost`, `127.0.0.1` or `::1`.
 
 
 ```bash

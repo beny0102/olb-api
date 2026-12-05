@@ -8,6 +8,7 @@ import { ConfigError, getConfig } from "./config/config.js";
 import { CORS_EXPOSED_HEADERS } from "./cors.js";
 import { GameNotFoundFilter } from "./filters/game-not-found.filter.js";
 import { configureSecurity } from "./security-headers.js";
+import { databaseUrlNeedsTls } from "./store/pg.js";
 
 async function bootstrap(): Promise<void> {
   let config;
@@ -22,6 +23,18 @@ async function bootstrap(): Promise<void> {
       process.exit(1);
     }
     throw error;
+  }
+
+  if (
+    config.nodeEnv === "production" &&
+    config.databaseUrl !== null &&
+    !config.pgSsl &&
+    databaseUrlNeedsTls(config.databaseUrl)
+  ) {
+    Logger.warn(
+      "PGSSL is disabled while the database host is not loopback; database traffic is unencrypted",
+      "bootstrap",
+    );
   }
 
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {

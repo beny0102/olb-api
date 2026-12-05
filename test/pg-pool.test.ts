@@ -1,6 +1,6 @@
 import { Logger } from "@nestjs/common";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createPool, poolSslOptions } from "../src/store/pg.js";
+import { createPool, databaseUrlNeedsTls, poolSslOptions } from "../src/store/pg.js";
 
 describe("createPool", () => {
   const pools: ReturnType<typeof createPool>[] = [];
@@ -44,5 +44,12 @@ describe("createPool", () => {
       poolSslOptions({ PGSSL: "true", PGSSL_REJECT_UNAUTHORIZED: "false" }),
     ).toEqual({ rejectUnauthorized: false });
     expect(poolSslOptions({ PGSSL: "0" })).toBeUndefined();
+  });
+
+  it("recognises remote database hosts that need TLS", () => {
+    expect(databaseUrlNeedsTls("postgres://olb:olb@db.example.test:5432/olb")).toBe(true);
+    expect(databaseUrlNeedsTls("postgres://olb:olb@127.0.0.1:5432/olb")).toBe(false);
+    expect(databaseUrlNeedsTls("postgres://olb:olb@[::1]:5432/olb")).toBe(false);
+    expect(databaseUrlNeedsTls("postgresql:///olb?host=/var/run/postgresql")).toBe(false);
   });
 });
