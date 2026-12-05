@@ -1,5 +1,5 @@
 import { Injectable } from "@nestjs/common";
-import type { StoredEvent } from "../domain/fold.js";
+import type { StoredEvent } from "@olb/contract/domain";
 import { uuidv7 } from "../domain/uuid7.js";
 import { GameNotFoundError } from "./errors.js";
 import type {
@@ -79,7 +79,10 @@ export class MemoryEventStore implements EventStore {
     return true;
   }
 
-  async append(gameId: string, build: (seq: number) => StoredEvent): Promise<StoredEvent> {
+  async append(
+    gameId: string,
+    build: (seq: number, events: readonly StoredEvent[]) => StoredEvent,
+  ): Promise<StoredEvent> {
     const previous = this.tails.get(gameId) ?? Promise.resolve();
     const run = previous.then(() => this.appendNow(gameId, build));
     this.tails.set(
@@ -169,13 +172,16 @@ export class MemoryEventStore implements EventStore {
     return;
   }
 
-  private appendNow(gameId: string, build: (seq: number) => StoredEvent): StoredEvent {
+  private appendNow(
+    gameId: string,
+    build: (seq: number, events: readonly StoredEvent[]) => StoredEvent,
+  ): StoredEvent {
     const game = this.games.get(gameId);
     const log = this.events.get(gameId);
     if (!game || !log) throw new GameNotFoundError(gameId);
 
     const seq = game.lastSeq + 1;
-    const event = build(seq);
+    const event = build(seq, log);
     log.push(event);
     this.eventsById.set(event.id, event);
     game.lastSeq = seq;

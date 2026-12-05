@@ -6,19 +6,27 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { parseAnyEvent } from "@olb/contract";
+import {
+  computeStandings,
+  finishError,
+  foldGame,
+  rulesFor,
+  validateEvent,
+  type EffectiveRules,
+  type FinishReason,
+  type GameState,
+  type Standings,
+  type StoredEvent,
+} from "@olb/contract/domain";
+import type { Event } from "@olb/contract/types";
 import { filter, interval, map, merge, of, type Observable } from "rxjs";
 import type { AuthContext } from "../auth/auth.service.js";
 import { PrivacyService } from "../privacy/privacy.service.js";
 import {
-  foldBoxScore,
-  foldEvents,
+  boxScoreView,
   type BoxPlayerReference,
   type GameBoxScore,
-  type GameState,
-  type StoredEvent,
-} from "../domain/fold.js";
-import { finishError } from "../domain/finish.js";
-import { computeStandings, type Standings } from "../domain/standings.js";
+} from "./box-score-view.js";
 import { isUuidV7, uuidv7 } from "../domain/uuid7.js";
 import { GameNotFoundError } from "../store/errors.js";
 import { LEAGUE_STORE, type LeagueStore } from "../store/league.store.js";
@@ -212,7 +220,7 @@ export class GamesService {
   async finishGame(id: string, body: unknown): Promise<GameRecord & { state: GameState }> {
     assertGameId(id);
     const events = await this.listEvents(id, 0);
-    const state = foldEvents(events);
+    const state = foldGame(events);
     if (state.status === "final" || state.status === "forfeit") {
       throw new ConflictException(`game is already ${state.status}`);
     }
@@ -223,16 +231,24 @@ export class GamesService {
     // The official score is the folded one unless the scorekeeper states it;
     // a mismatch means the fold and the scorekeeper disagree, so nothing is
     // appended and the conflict is surfaced instead of silently overwriting.
-    const official = this.checkFinish(state, reason, input.finalScore, true);
+    const official = this.checkFinish(
+      state,
+      reason,
+      input.finalScore,
+      true,
+      rulesFor(events),
+    );
 
-    await this.store.append(id, (seq) =>
-      this.buildEvent(id, seq, {
+    await this.store.append(id, (seq, current) => {
+      const event = this.buildEvent(id, seq, {
         type: "game.end",
         source: "human",
         actor: { kind: "system", id: "olb-api" },
         payload: { reason, finalScore: official },
-      }),
-    );
+      });
+      this.validateAppend(current, event);
+      return event;
+    });
 
     return this.publishAndReturn(id, await this.withState(id));
   }
@@ -243,7 +259,7 @@ export class GamesService {
       this.listEvents(id, 0),
       this.boxPlayers(id),
     ]);
-    return foldBoxScore(id, events, players);
+    return boxScoreView(id, events, players);
   }
 
   /**
@@ -284,7 +300,7 @@ export class GamesService {
       games.map(async (game) => ({
         homeTeam: game.homeTeam,
         awayTeam: game.awayTeam,
-        state: foldEvents(await this.store.listEvents(game.id, 0)),
+        state: foldGame(await this.store.listEvents(game.id, 0)),
       })),
     );
     return computeStandings(rows);
@@ -301,7 +317,7 @@ export class GamesService {
     assertGameId(id);
     await this.getGame(id);
     const events = await this.store.listEvents(id, 0);
-    return foldEvents(events);
+    return foldGame(events);
   }
 
   async listEvents(id: string, fromSeq: number): Promise<StoredEvent[]> {
@@ -351,22 +367,11 @@ export class GamesService {
         eventInput = await this.normalizeCorrectionTargets(id, events, input);
       }
 
-      // A `game.end` appended through the generic endpoint is held to the same
-      // rules as `/finish`: the reason must be able to end the game now and the
-      // stated score must agree with the fold.
-      if (eventInput.type === "game.end") {
-        const payload = eventInput.payload;
-        if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
-          throw new BadRequestException("invalid event: payload must be a JSON object");
-        }
-        const end = payload as Record<string, unknown>;
-        const events = await this.store.listEvents(id, 0);
-        this.checkFinish(foldEvents(events), endReason(end.reason), end.finalScore, false);
-      }
-
-      const event = await this.store.append(id, (seq) =>
-        this.buildEvent(id, seq, eventInput),
-      );
+      const event = await this.store.append(id, (seq, current) => {
+        const built = this.buildEvent(id, seq, eventInput);
+        this.validateAppend(current, built);
+        return built;
+      });
       await this.publishState(id);
       return event;
     } catch (error) {
@@ -509,19 +514,41 @@ export class GamesService {
     reason: EndReason,
     scoreValue: unknown,
     mismatchIsConflict: boolean,
+    rules: EffectiveRules,
   ): { home: number; away: number } {
     const folded = state.score;
     const official = scoreValue === undefined ? folded : finalScore(scoreValue);
-    if (official.home !== folded.home || official.away !== folded.away) {
+    // A forfeit carries an official score that may legitimately differ from
+    // what the log folded; every other ending must agree with the plays.
+    const mismatch =
+      reason !== "forfeit" &&
+      (official.home !== folded.home || official.away !== folded.away);
+    if (mismatch) {
       throw mismatchIsConflict
         ? new ConflictException("finalScore does not match the folded score")
         : new BadRequestException("finalScore does not match the folded score");
     }
 
-    const error = finishError(state, reason);
-    if (error) throw new BadRequestException(error);
+    if (reason === "completed" || reason === "shortened") {
+      const error = finishError(state, reason as FinishReason, rules);
+      if (error) throw new BadRequestException(error);
+    }
 
     return official;
+  }
+
+  /**
+   * Domain validation runs inside the store's append critical section, so the
+   * state a rule sees is the log the event will actually extend.
+   */
+  private validateAppend(events: readonly StoredEvent[], event: StoredEvent): void {
+    const state = foldGame(events);
+    if (event.type === "game.end") {
+      const payload = event.payload as { reason: unknown; finalScore?: unknown };
+      this.checkFinish(state, endReason(payload.reason), payload.finalScore, false, rulesFor(events));
+    }
+    const result = validateEvent(state, event as Event);
+    if (!result.ok) throw new BadRequestException(result.errors.join(" "));
   }
 
   /**
@@ -531,7 +558,7 @@ export class GamesService {
   private async withState(id: string): Promise<GameRecord & { state: GameState }> {
     const game = await this.getGame(id);
     const events = await this.store.listEvents(id, 0);
-    return { ...game, state: foldEvents(events) };
+    return { ...game, state: foldGame(events) };
   }
 
   /** Publishes the current projection and returns the lifecycle response. */
@@ -545,7 +572,7 @@ export class GamesService {
 
   private async publishState(id: string): Promise<void> {
     const events = await this.store.listEvents(id, 0);
-    await this.stream.publish(id, foldEvents(events));
+    await this.stream.publish(id, foldGame(events));
   }
 
   private streamMessage(
@@ -553,7 +580,15 @@ export class GamesService {
     gameId: string,
     state: GameState,
   ): GameStreamSnapshot {
-    return { type, gameId, seq: state.lastSeq, lastSeq: state.lastSeq, state };
+    return {
+      type,
+      gameId,
+      seq: state.lastSeq,
+      lastSeq: state.lastSeq,
+      // The domain projection is a strict superset of the realtime schema and
+      // is serialised as the same JSON object.
+      state: state as unknown as GameStreamSnapshot["state"],
+    };
   }
 
   /**

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Event } from "@olb/contract/types";
-import { foldBoxScore, foldEvents, initialState } from "../src/domain/fold.js";
+import { boxScore, foldGame, initialState } from "@olb/contract/domain";
 
 const gameId = "0192f3a0-5b11-7a02-8f3c-1c9d2e3f4a50";
 const batter = "0192f3a2-0001-7000-8000-000000000001";
@@ -33,13 +33,13 @@ const pitch = (seq: number, call: string) =>
 
 describe("foldEvents", () => {
   it("returns a scheduled projection for an empty log", () => {
-    const state = foldEvents([]);
+    const state = foldGame([]);
     expect(state.status).toBe("scheduled");
     expect(state.lastSeq).toBe(0);
   });
 
   it("starts the game with the visitors batting", () => {
-    const state = foldEvents([start()]);
+    const state = foldGame([start()]);
     expect(state).toMatchObject({
       status: "live",
       inning: 1,
@@ -51,19 +51,23 @@ describe("foldEvents", () => {
   });
 
   it("counts balls and strikes with caps", () => {
-    const state = foldEvents([start(), pitch(1, "B"), pitch(2, "S"), pitch(3, "F"), pitch(4, "F")]);
+    const state = foldGame([start(), pitch(1, "B"), pitch(2, "S"), pitch(3, "F"), pitch(4, "F")]);
     expect(state.count).toEqual({ balls: 1, strikes: 2 });
     expect(state.lastSeq).toBe(4);
   });
 
   it("does not change the count on a ball in play and credits runs", () => {
-    const state = foldEvents([
+    const state = foldGame([
       start(),
       pitch(1, "B"),
       event(2, "ball_in_play", {
         batter,
-        code: "D7/L",
+        code: "HR/L",
         runsBattedIn: 2,
+        runnersAdvanced: [
+          { player: "0192f3a2-0002-7000-8000-000000000011", from: "1", to: "H" },
+          { player: batter, from: "B", to: "H" },
+        ],
       }),
     ]);
     expect(state.count).toEqual({ balls: 0, strikes: 0 });
@@ -71,13 +75,13 @@ describe("foldEvents", () => {
   });
 
   it("advances the half inning and the inning number", () => {
-    const afterTop = foldEvents([
+    const afterTop = foldGame([
       start(),
       event(1, "inning.end", { inning: 1, half: "top", runsScored: 0, outs: 3 }),
     ]);
     expect(afterTop).toMatchObject({ inning: 1, half: "bottom", battingTeam: "home", outs: 0 });
 
-    const afterBottom = foldEvents([
+    const afterBottom = foldGame([
       start(),
       event(1, "inning.end", { inning: 1, half: "top", runsScored: 0, outs: 3 }),
       event(2, "inning.end", { inning: 1, half: "bottom", runsScored: 0, outs: 3 }),
@@ -95,31 +99,32 @@ describe("foldEvents", () => {
         out: true,
       });
 
-    const state = foldEvents([start(), out(1), out(2), out(3), out(4)]);
+    const state = foldGame([start(), out(1), out(2), out(3), out(4)]);
     expect(state.outs).toBe(2);
   });
 
-  it("finishes the game and takes the official score", () => {
-    const state = foldEvents([
+  it("finishes a forfeit and takes its official score", () => {
+    const state = foldGame([
       start(),
-      event(1, "game.end", { reason: "completed", finalScore: { home: 3, away: 5 } }),
+      event(1, "game.end", { reason: "forfeit", finalScore: { home: 3, away: 5 } }),
     ]);
-    expect(state.status).toBe("final");
+    expect(state.status).toBe("forfeit");
     expect(state.score).toEqual({ home: 3, away: 5 });
   });
 
-  it("treats shortened as a final game", () => {
-    const state = foldEvents([
+  it("treats shortened as a final game with the folded score", () => {
+    const state = foldGame([
       start(),
-      event(1, "game.end", { reason: "shortened", finalScore: { home: 1, away: 0 } }),
+      event(1, "ball_in_play", { batter, code: "HR", runsBattedIn: 1 }),
+      event(2, "game.end", { reason: "shortened", finalScore: { home: 0, away: 1 } }),
     ]);
     expect(state.status).toBe("final");
-    expect(state.score).toEqual({ home: 1, away: 0 });
+    expect(state.score).toEqual({ home: 0, away: 1 });
   });
 
   it("skips an event type it does not know", () => {
     const future = event(1, "pitch_clock", {}) as unknown as Event;
-    const state = foldEvents([start(), future]);
+    const state = foldGame([start(), future]);
     expect(state.lastSeq).toBe(1);
     expect(state.status).toBe("live");
   });
@@ -130,7 +135,7 @@ const player = (n: number) => `0192f3a2-0003-7000-8000-${String(n).padStart(12, 
 
 describe("walk and strikeout rules", () => {
   it("walks the batter on a fourth ball, resetting the count", () => {
-    const state = foldEvents([
+    const state = foldGame([
       start(),
       pitch(1, "B"),
       pitch(2, "B"),
@@ -147,7 +152,7 @@ describe("walk and strikeout rules", () => {
     const first = player(11);
     const second = player(12);
     const third = player(13);
-    const state = foldEvents([
+    const state = foldGame([
       start(),
       runner(1, { player: third, from: "1", to: "3", kind: "steal", out: false }),
       runner(2, { player: second, from: "1", to: "2", kind: "steal", out: false }),
@@ -165,7 +170,7 @@ describe("walk and strikeout rules", () => {
   });
 
   it("strikes out the batter on a third strike", () => {
-    const state = foldEvents([start(), pitch(1, "S"), pitch(2, "C"), pitch(3, "Q")]);
+    const state = foldGame([start(), pitch(1, "S"), pitch(2, "C"), pitch(3, "Q")]);
 
     expect(state.outs).toBe(1);
     expect(state.count).toEqual({ balls: 0, strikes: 0 });
@@ -173,14 +178,14 @@ describe("walk and strikeout rules", () => {
   });
 
   it("does not strike out on a foul with two strikes", () => {
-    const state = foldEvents([start(), pitch(1, "S"), pitch(2, "C"), pitch(3, "F")]);
+    const state = foldGame([start(), pitch(1, "S"), pitch(2, "C"), pitch(3, "F")]);
 
     expect(state.outs).toBe(0);
     expect(state.count).toEqual({ balls: 0, strikes: 2 });
   });
 
   it("does strike out on a foul tip with two strikes", () => {
-    const state = foldEvents([start(), pitch(1, "S"), pitch(2, "C"), pitch(3, "T")]);
+    const state = foldGame([start(), pitch(1, "S"), pitch(2, "C"), pitch(3, "T")]);
 
     expect(state.outs).toBe(1);
     expect(state.count).toEqual({ balls: 0, strikes: 0 });
@@ -189,7 +194,7 @@ describe("walk and strikeout rules", () => {
 
 describe("batted ball and baserunning rules", () => {
   it("records both outs of a double play", () => {
-    const state = foldEvents([
+    const state = foldGame([
       start(),
       event(1, "ball_in_play", {
         batter,
@@ -207,7 +212,7 @@ describe("batted ball and baserunning rules", () => {
   });
 
   it("clears the base when a runner is thrown out", () => {
-    const state = foldEvents([
+    const state = foldGame([
       start(),
       runner(1, { player: player(31), from: "1", to: "1", kind: "steal", out: false }),
       runner(2, { player: player(31), from: "1", to: "2", kind: "caught_stealing", out: true }),
@@ -218,7 +223,7 @@ describe("batted ball and baserunning rules", () => {
   });
 
   it("moves a runner on a steal without an out", () => {
-    const state = foldEvents([
+    const state = foldGame([
       start(),
       runner(1, { player: player(32), from: "1", to: "1", kind: "steal", out: false }),
       runner(2, { player: player(32), from: "1", to: "2", kind: "steal", out: false }),
@@ -229,7 +234,7 @@ describe("batted ball and baserunning rules", () => {
   });
 
   it("scores a runner that reaches home", () => {
-    const state = foldEvents([
+    const state = foldGame([
       start(),
       runner(1, { player: player(33), from: "1", to: "3", kind: "steal", out: false }),
       runner(2, { player: player(33), from: "3", to: "H", kind: "wild_pitch", out: false }),
@@ -245,7 +250,7 @@ describe("ball in play moves runners atomically", () => {
     const runnerA = player(61);
     const runnerB = player(62);
     const runnerC = player(63);
-    const state = foldEvents([
+    const state = foldGame([
       start(),
       event(1, "ball_in_play", {
         batter: runnerA,
@@ -281,7 +286,7 @@ describe("ball in play moves runners atomically", () => {
   it("scores a runner while the batter takes first", () => {
     const runnerA = player(64);
     const runnerB = player(65);
-    const state = foldEvents([
+    const state = foldGame([
       start(),
       runner(1, { player: runnerA, from: "1", to: "2", kind: "steal", out: false }),
       event(2, "ball_in_play", {
@@ -300,7 +305,7 @@ describe("ball in play moves runners atomically", () => {
   });
 
   it("leaves the batter on first for a single", () => {
-    const state = foldEvents([
+    const state = foldGame([
       start(),
       event(1, "ball_in_play", {
         batter,
@@ -316,7 +321,7 @@ describe("ball in play moves runners atomically", () => {
 
 describe("inning boundaries", () => {
   it("flips the half and clears the bases on inning.end", () => {
-    const state = foldEvents([
+    const state = foldGame([
       start(),
       runner(1, { player: player(41), from: "1", to: "1", kind: "steal", out: false }),
       event(2, "inning.end", { inning: 1, half: "top", runsScored: 0, outs: 3 }),
@@ -327,7 +332,7 @@ describe("inning boundaries", () => {
   });
 
   it("does not advance the half from three outs alone", () => {
-    const state = foldEvents([
+    const state = foldGame([
       start(),
       runner(1, { player: player(42), from: "1", to: "2", kind: "caught_stealing", out: true }),
       runner(2, { player: player(43), from: "2", to: "3", kind: "caught_stealing", out: true }),
@@ -403,14 +408,14 @@ describe("a nine-inning box score", () => {
   push("game.end", { reason: "completed", finalScore: { home: 4, away: 2 } });
 
   it("reaches a final state with the official score", () => {
-    const state = foldEvents(log);
+    const state = foldGame(log);
 
     expect(state.status).toBe("final");
     expect(state.score).toEqual({ home: 4, away: 2 });
   });
 
   it("derives matching totals and a nine-entry linescore", () => {
-    const box = foldBoxScore(gameId, log);
+    const box = boxScore(log);
 
     expect(box.home).toMatchObject({
       runs: 4,
@@ -429,9 +434,11 @@ describe("a nine-inning box score", () => {
 
 describe("foldBoxScore padding", () => {
   it("pads an unfinished game to nine innings with nulls", () => {
-    const box = foldBoxScore(gameId, [
+    const box = boxScore([
       start(),
-      event(1, "inning.end", { inning: 1, half: "top", runsScored: 2, outs: 3 }),
+      event(1, "ball_in_play", { batter, code: "HR", runsBattedIn: 1 }),
+      event(2, "ball_in_play", { batter, code: "HR", runsBattedIn: 1 }),
+      event(3, "inning.end", { inning: 1, half: "top", runsScored: 2, outs: 3 }),
     ]);
 
     expect(box.away.linescore).toEqual([2, null, null, null, null, null, null, null, null]);
@@ -473,7 +480,7 @@ describe("event schema 0.2 fold", () => {
     const first = player(71);
     const second = player(72);
     const third = player(73);
-    const state = foldEvents([
+    const state = foldGame([
       start(),
       ...runsLoaded(1, first, second, third),
       pitch(4, "H"),
@@ -486,10 +493,10 @@ describe("event schema 0.2 fold", () => {
   });
 
   it("treats an intentional ball as a ball", () => {
-    const state = foldEvents([start(), pitch(1, "I"), pitch(2, "I"), pitch(3, "I")]);
+    const state = foldGame([start(), pitch(1, "I"), pitch(2, "I"), pitch(3, "I")]);
     expect(state.count).toEqual({ balls: 3, strikes: 0 });
 
-    const walk = foldEvents([start(), pitch(1, "I"), pitch(2, "I"), pitch(3, "I"), pitch(4, "I")]);
+    const walk = foldGame([start(), pitch(1, "I"), pitch(2, "I"), pitch(3, "I"), pitch(4, "I")]);
     expect(walk.bases.first).toBe(batter);
     expect(walk.count).toEqual({ balls: 0, strikes: 0 });
   });
@@ -500,7 +507,7 @@ describe("event schema 0.2 fold", () => {
     const newBatter = player(300);
     const newPitcher = player(301);
 
-    const state = foldEvents([
+    const state = foldGame([
       start(),
       lineup(1, "away", away, away[8]!, true),
       lineup(2, "home", home, home[8]!, true),
@@ -510,7 +517,7 @@ describe("event schema 0.2 fold", () => {
     expect(state.lineups?.away.dh).toBe(true);
     expect(state.lineups?.home.dh).toBe(true);
 
-    const afterBatter = foldEvents([
+    const afterBatter = foldGame([
       start(),
       lineup(1, "away", away, away[8]!, true),
       lineup(2, "home", home, home[8]!, true),
@@ -530,7 +537,7 @@ describe("event schema 0.2 fold", () => {
       position: "7",
     });
 
-    const afterPitcher = foldEvents([
+    const afterPitcher = foldGame([
       start(),
       lineup(1, "away", away, away[8]!, true),
       lineup(2, "home", home, home[8]!, true),
@@ -549,13 +556,13 @@ describe("event schema 0.2 fold", () => {
   });
 
   it("suspends and resumes the game", () => {
-    const suspended = foldEvents([
+    const suspended = foldGame([
       start(),
       event(1, "game.suspend", { reason: "rain", at: "2026-04-11T23:48:00.000Z" }),
     ]);
     expect(suspended.status).toBe("suspended");
 
-    const resumed = foldEvents([
+    const resumed = foldGame([
       start(),
       event(1, "game.suspend", { reason: "rain" }),
       event(2, "game.resume", { at: "2026-04-12T00:20:00.000Z" }),
@@ -566,7 +573,7 @@ describe("event schema 0.2 fold", () => {
 
   it("places an automatic runner on second", () => {
     const placed = player(74);
-    const state = foldEvents([
+    const state = foldGame([
       start(),
       runner(1, {
         player: placed,
@@ -586,7 +593,7 @@ describe("event schema 0.2 fold", () => {
     const first = player(75);
     const second = player(76);
     const third = player(77);
-    const state = foldEvents([
+    const state = foldGame([
       start(),
       ...runsLoaded(1, first, second, third),
       event(4, "interference", {
@@ -603,8 +610,8 @@ describe("event schema 0.2 fold", () => {
   });
 
   it("leaves the projection untouched on ejection", () => {
-    const before = foldEvents([start(), pitch(1, "B")]);
-    const after = foldEvents([
+    const before = foldGame([start(), pitch(1, "B")]);
+    const after = foldGame([
       start(),
       pitch(1, "B"),
       event(2, "ejection", {
@@ -619,7 +626,7 @@ describe("event schema 0.2 fold", () => {
   });
 
   it("folds an old log to the same snapshot", () => {
-    const state = foldEvents([
+    const state = foldGame([
       start(0),
       pitch(1, "B"),
       pitch(2, "S"),
@@ -640,6 +647,23 @@ describe("event schema 0.2 fold", () => {
       battingTeam: "home",
       lastSeq: 4,
       pitchCounts: { [pitcher]: 2 },
+      plateAppearances: { away: 1, home: 0 },
+      linescore: {
+        innings: [
+          { inning: 1, away: 0, home: null },
+          { inning: 2, away: null, home: null },
+          { inning: 3, away: null, home: null },
+          { inning: 4, away: null, home: null },
+          { inning: 5, away: null, home: null },
+          { inning: 6, away: null, home: null },
+          { inning: 7, away: null, home: null },
+          { inning: 8, away: null, home: null },
+          { inning: 9, away: null, home: null },
+        ],
+        awayTotal: 0,
+        homeTotal: 0,
+        hasData: true,
+      },
     });
   });
 });

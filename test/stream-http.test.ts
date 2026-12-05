@@ -62,13 +62,14 @@ async function appendInningEnd(
   gameId: string,
   inning: number,
   half: "top" | "bottom",
+  runsScored = 0,
 ): Promise<void> {
   await post(`/games/${gameId}/events`)
     .send({
       type: "inning.end",
       source: "human",
       actor: { kind: "user", id: "usr_01HX" },
-      payload: { inning, half, runsScored: 0, outs: 3 },
+      payload: { inning, half, runsScored, outs: 3 },
     })
     .expect(201);
 }
@@ -136,8 +137,9 @@ describe("GET /games/:id/stream", () => {
         },
       })
       .expect(201);
+    await appendInningEnd(gameId, 1, "top", 1);
     for (let inning = 1; inning <= 9; inning += 1) {
-      await appendInningEnd(gameId, inning, "top");
+      if (inning > 1) await appendInningEnd(gameId, inning, "top");
       await appendInningEnd(gameId, inning, "bottom");
     }
     for (let index = 0; index < 19; index += 1) await client.next();

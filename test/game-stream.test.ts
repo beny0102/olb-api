@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { initialState, type GameState } from "../src/domain/fold.js";
+import { initialState, type GameState } from "@olb/contract/domain";
 import { MemoryGameStreamBus } from "../src/games/game-stream.bus.js";
 import { GameStreamService } from "../src/games/game-stream.service.js";
 

@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { Event } from "@olb/contract/types";
-import { foldEvents } from "../src/domain/fold.js";
-import { computeStandings, type StandingsGame } from "../src/domain/standings.js";
+import {
+  computeStandings,
+  foldGame,
+  type StandingsGame,
+} from "@olb/contract/domain";
 
 const gameId = "0192f3a0-5b11-7a02-8f3c-1c9d2e3f4a51";
 const batter = "0192f3a2-0001-7000-8000-000000000001";
@@ -40,17 +43,17 @@ function finalGame(
     seq += 1;
   };
 
-  if (awayRuns > 0) {
-    push("ball_in_play", { batter, code: "HR", runsBattedIn: awayRuns });
+  for (let run = 0; run < awayRuns; run += 1) {
+    push("ball_in_play", { batter, code: "HR", runsBattedIn: 1 });
   }
   push("inning.end", { inning: 1, half: "top", runsScored: awayRuns, outs: 3 });
-  if (homeRuns > 0) {
-    push("ball_in_play", { batter, code: "HR", runsBattedIn: homeRuns });
+  for (let run = 0; run < homeRuns; run += 1) {
+    push("ball_in_play", { batter, code: "HR", runsBattedIn: 1 });
   }
   push("inning.end", { inning: 1, half: "bottom", runsScored: homeRuns, outs: 3 });
   push("game.end", { reason, finalScore: { home: homeRuns, away: awayRuns } });
 
-  return { homeTeam, awayTeam, state: foldEvents(events) };
+  return { homeTeam, awayTeam, state: foldGame(events) };
 }
 
 describe("computeStandings", () => {

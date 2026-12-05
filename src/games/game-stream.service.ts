@@ -6,7 +6,7 @@ import type {
 } from "@olb/contract/types/realtime";
 import { randomUUID } from "node:crypto";
 import { ReplaySubject, type Observable } from "rxjs";
-import type { GameState } from "../domain/fold.js";
+import type { GameState } from "@olb/contract/domain";
 import { GAME_STREAM_BUS, type GameStreamBus, type GameStreamBusMessage } from "./game-stream.bus.js";
 
 /**

@@ -1,5 +1,5 @@
 import { PRIVATE_FIELDS, type KnownEventType } from "@olb/contract";
-import type { StoredEvent } from "../domain/fold.js";
+import type { StoredEvent } from "@olb/contract/domain";
 import { REDACTED_TEXT } from "./constants.js";
 import { maskUnknownEventFields } from "./event-schema.js";
 

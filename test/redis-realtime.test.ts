@@ -1,7 +1,7 @@
 import { HttpException } from "@nestjs/common";
 import { createClient } from "redis";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { initialState, type GameState } from "../src/domain/fold.js";
+import { initialState, type GameState } from "@olb/contract/domain";
 import {
   RedisGameStreamBus,
   type GameStreamBusMessage,

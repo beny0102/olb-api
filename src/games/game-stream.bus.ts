@@ -1,6 +1,6 @@
 import { Logger } from "@nestjs/common";
 import { createClient, type RedisClientType } from "redis";
-import type { GameState } from "../domain/fold.js";
+import type { GameState } from "@olb/contract/domain";
 
 export const GAME_STREAM_BUS = Symbol("GAME_STREAM_BUS");
 

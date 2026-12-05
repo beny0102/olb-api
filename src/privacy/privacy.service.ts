@@ -6,7 +6,7 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import type { StoredEvent } from "../domain/fold.js";
+import type { StoredEvent } from "@olb/contract/domain";
 import type { AuthContext } from "../auth/auth.service.js";
 import { hasOrgAdmin } from "../auth/scopes.js";
 import { isUuidV7 } from "../domain/uuid7.js";

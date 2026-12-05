@@ -43,11 +43,9 @@ async function append(gameId: string, type: string, payload: unknown): Promise<v
 }
 
 async function scoreRuns(gameId: string, runs: number): Promise<void> {
-  let remaining = runs;
-  while (remaining > 0) {
-    const chunk = Math.min(remaining, 4);
-    await append(gameId, "ball_in_play", { batter, code: "HR", runsBattedIn: chunk });
-    remaining -= chunk;
+  // A home run without explicit advances scores one run, so emit one per run.
+  for (let run = 0; run < runs; run += 1) {
+    await append(gameId, "ball_in_play", { batter, code: "HR", runsBattedIn: 1 });
   }
 }
 

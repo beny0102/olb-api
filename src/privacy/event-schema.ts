@@ -1,4 +1,4 @@
-import type { StoredEvent } from "../domain/fold.js";
+import type { StoredEvent } from "@olb/contract/domain";
 import eventSchemaJson from "@olb/contract/schema/event.schema.json" with { type: "json" };
 import commonSchemaJson from "@olb/contract/schema/common.schema.json" with { type: "json" };
 import { REDACTED_TEXT } from "./constants.js";

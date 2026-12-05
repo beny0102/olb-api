@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Event } from "@olb/contract/types";
-import { foldBoxScore, foldEvents } from "../src/domain/fold.js";
+import { boxScore, foldGame } from "@olb/contract/domain";
 
 const gameId = "0192f3a0-5b11-7a02-8f3c-1c9d2e3f4a50";
 const batter = "0192f3a2-0001-7000-8000-000000000001";
@@ -60,13 +60,13 @@ const amendmentById = (seq: number, targetId: string, targetSeq: number) =>
 
 describe("applied events", () => {
   it("applies a revision instead of the original pitch", () => {
-    const state = foldEvents([start(), pitch(1, "B"), revision(2, "S", id(1))]);
+    const state = foldGame([start(), pitch(1, "B"), revision(2, "S", id(1))]);
 
     expect(state.count).toEqual({ balls: 0, strikes: 1 });
   });
 
   it("removes the target of a void amendment and leaves a clean count", () => {
-    const state = foldEvents([start(), pitch(1, "B"), amendment(2, 1)]);
+    const state = foldGame([start(), pitch(1, "B"), amendment(2, 1)]);
 
     expect(state.count).toEqual({ balls: 0, strikes: 0 });
   });
@@ -74,13 +74,13 @@ describe("applied events", () => {
   it("voids by targetId when the targetSeq is a stale device cursor", () => {
     // A device counted local seq 0 for the first pitch; the server stored it
     // at 1. targetId is authoritative, so the stale targetSeq is ignored.
-    const state = foldEvents([start(), pitch(1, "B"), amendmentById(2, id(1), 0)]);
+    const state = foldGame([start(), pitch(1, "B"), amendmentById(2, id(1), 0)]);
 
     expect(state.count).toEqual({ balls: 0, strikes: 0 });
   });
 
   it("applies only the latest revision of a chain", () => {
-    const state = foldEvents([
+    const state = foldGame([
       start(),
       pitch(1, "B"),
       revision(2, "S", id(1)),
@@ -108,7 +108,7 @@ describe("applied events", () => {
       { revisionOf: id(1) },
     );
 
-    const box = foldBoxScore(gameId, [start(), original, corrected]);
+    const box = boxScore([start(), original, corrected]);
 
     expect(box.away.runs).toBe(0);
     expect(box.away.hits).toBe(0);
@@ -118,7 +118,7 @@ describe("applied events", () => {
   });
 
   it("counts a skipped event as consumed by lastSeq", () => {
-    const state = foldEvents([start(), pitch(1, "B"), revision(2, "S", id(1))]);
+    const state = foldGame([start(), pitch(1, "B"), revision(2, "S", id(1))]);
 
     expect(state.lastSeq).toBe(2);
   });

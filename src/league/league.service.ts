@@ -1,6 +1,9 @@
 import { Inject, Injectable, NotFoundException } from "@nestjs/common";
-import type { StoredEvent } from "../domain/fold.js";
-import { foldEvents, type GameStatus } from "../domain/fold.js";
+import {
+  foldGame,
+  type GameStatus,
+  type StoredEvent,
+} from "@olb/contract/domain";
 import { isUuidV7 } from "../domain/uuid7.js";
 import {
   LEAGUE_STORE,
@@ -231,7 +234,7 @@ export class LeagueService {
   }
 
   private foldedView(game: LeagueGameRecord, events: readonly StoredEvent[]): LeagueGameView {
-    const state = foldEvents(events);
+    const state = foldGame(events);
     return {
       ...game,
       status: state.status,

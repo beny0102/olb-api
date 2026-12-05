@@ -1,4 +1,4 @@
-import type { StoredEvent } from "../domain/fold.js";
+import type { StoredEvent } from "@olb/contract/domain";
 import pg from "pg";
 import { uuidv7 } from "../domain/uuid7.js";
 import { GameNotFoundError } from "./errors.js";
@@ -142,7 +142,10 @@ export class PostgresEventStore implements EventStore {
     return (rowCount ?? 0) > 0;
   }
 
-  async append(gameId: string, build: (seq: number) => StoredEvent): Promise<StoredEvent> {
+  async append(
+    gameId: string,
+    build: (seq: number, events: readonly StoredEvent[]) => StoredEvent,
+  ): Promise<StoredEvent> {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
@@ -154,7 +157,16 @@ export class PostgresEventStore implements EventStore {
       if (!row) throw new GameNotFoundError(gameId);
 
       const seq = row.seq + 1;
-      const event = build(seq);
+      // Read the applied suffix inside the row lock: validation must see the
+      // same log this append will extend, even when another replica writes.
+      const { rows: eventRows } = await client.query<{ body: StoredEvent }>(
+        `SELECT body FROM events WHERE game_id = $1 ORDER BY seq ASC`,
+        [gameId],
+      );
+      const event = build(
+        seq,
+        eventRows.map((eventRow) => eventRow.body),
+      );
 
       await client.query(`INSERT INTO events (game_id, seq, body) VALUES ($1, $2, $3)`, [
         gameId,

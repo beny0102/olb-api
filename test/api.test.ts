@@ -296,7 +296,7 @@ describe("olb-api", () => {
     expect(state.body).toMatchObject({
       status: "live",
       count: { balls: 0, strikes: 0 },
-      batter: replacement,
+      batter: away[2],
       pitcher: home[8],
       pitchCounts: { [home[8]]: 1 },
       rules: { innings: 7, mercy: true, dh: true, pitchLimit: 80, extraInningsPlacedRunner: true },
@@ -437,6 +437,7 @@ describe("olb-api", () => {
     expect(stateAfter.body).toEqual({
       ...stateBefore.body,
       lastSeq: appended.body.seq,
+      ignoredEvents: stateBefore.body.ignoredEvents + 1,
     });
     const boxAfter = await request(app.getHttpServer())
       .get(`/games/${gameId}/boxscore`)

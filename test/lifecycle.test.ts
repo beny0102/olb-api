@@ -37,8 +37,8 @@ async function schedule(homeTeam = "Tiburones", awayTeam = "Marlins"): Promise<s
   return response.body.id;
 }
 
-async function start(gameId: string): Promise<void> {
-  await post(`/games/${gameId}/start`).send({}).expect(201);
+async function start(gameId: string, body: Record<string, unknown> = {}): Promise<void> {
+  await post(`/games/${gameId}/start`).send(body).expect(201);
 }
 
 async function append(gameId: string, body: unknown): Promise<void> {
@@ -54,12 +54,12 @@ function ballInPlay(runsBattedIn: number) {
   };
 }
 
-function inningEnd(inning: number, half: "top" | "bottom") {
+function inningEnd(inning: number, half: "top" | "bottom", runsScored: number) {
   return {
     type: "inning.end",
     source: "human",
     actor: { kind: "user", id: "usr_01HX" },
-    payload: { inning, half, runsScored: 0, outs: 3 },
+    payload: { inning, half, runsScored, outs: 3 },
   };
 }
 
@@ -79,9 +79,11 @@ async function advanceTo(
   const response = await request(app.getHttpServer()).get(`/games/${gameId}/state`).expect(200);
   let at: number = response.body.inning;
   let side: "top" | "bottom" = response.body.half;
+  let runs: number = response.body.runsThisHalf ?? 0;
 
   while (at < inning || (at === inning && side === "top" && half === "bottom")) {
-    await append(gameId, inningEnd(at, side));
+    await append(gameId, inningEnd(at, side, runs));
+    runs = 0;
     if (side === "top") {
       side = "bottom";
     } else {
@@ -120,13 +122,8 @@ describe("game lifecycle", () => {
     const gameId = await schedule();
     await start(gameId);
 
-    await append(gameId, ballInPlay(2));
-    await append(gameId, {
-      type: "inning.end",
-      source: "human",
-      actor: { kind: "user", id: "usr_01HX" },
-      payload: { inning: 1, half: "top", runsScored: 2, outs: 3 },
-    });
+    await append(gameId, ballInPlay(1));
+    await append(gameId, ballInPlay(1));
     // A completed finish needs regulation distance: the rest of the game is
     // played out so the mismatch check, not the new length check, is exercised.
     await advanceTo(gameId, 10, "top");
@@ -158,7 +155,7 @@ describe("game lifecycle", () => {
     expect(box.body).toMatchObject({
       gameId,
       status: "final",
-      away: { runs: 2, hits: 1, errors: 0 },
+      away: { runs: 2, hits: 2, errors: 0 },
       home: { runs: 0, hits: 0, errors: 0 },
     });
     expect(box.body.away.linescore).toEqual([2, 0, 0, 0, 0, 0, 0, 0, 0]);
@@ -225,9 +222,10 @@ describe("game lifecycle", () => {
       .expect(400);
   });
 
-  it("finishes a shortened game after five innings", async () => {
+  it("finishes a shortened game after five innings with a winner", async () => {
     const gameId = await schedule();
     await start(gameId);
+    await append(gameId, ballInPlay(1));
     await advanceTo(gameId, 6, "top");
 
     const finished = await post(`/games/${gameId}/finish`)
@@ -236,7 +234,7 @@ describe("game lifecycle", () => {
 
     expect(finished.body.state).toMatchObject({
       status: "final",
-      score: { home: 0, away: 0 },
+      score: { home: 0, away: 1 },
     });
   });
 
@@ -267,15 +265,64 @@ describe("game lifecycle", () => {
       .send(endEvent("shortened", { home: 1, away: 0 }))
       .expect(400);
 
+    // A shortened tie is not final unless the rules allow ties.
     await post(`/games/${gameId}/events`)
       .send(endEvent("shortened", { home: 0, away: 0 }))
+      .expect(400);
+
+    await append(gameId, ballInPlay(1));
+
+    await post(`/games/${gameId}/events`)
+      .send(endEvent("shortened", { home: 0, away: 1 }))
       .expect(201);
 
     const state = await request(app.getHttpServer()).get(`/games/${gameId}/state`).expect(200);
     expect(state.body).toMatchObject({
       status: "final",
-      score: { home: 0, away: 0 },
+      score: { home: 0, away: 1 },
     });
+  });
+
+  it("rejects an inning.end that disagrees with the fold", async () => {
+    const gameId = await schedule();
+    await start(gameId);
+    await append(gameId, ballInPlay(1));
+
+    const rejected = await post(`/games/${gameId}/events`)
+      .send(inningEnd(1, "top", 0))
+      .expect(400);
+    expect(rejected.body.message).toMatch(/runsScored says 0/);
+
+    await append(gameId, inningEnd(1, "top", 1));
+    const state = await request(app.getHttpServer()).get(`/games/${gameId}/state`).expect(200);
+    expect(state.body).toMatchObject({ inning: 1, half: "bottom", score: { home: 0, away: 1 } });
+  });
+
+  it("rejects game.resume unless the game is suspended", async () => {
+    const gameId = await schedule();
+    await start(gameId);
+
+    const rejected = await post(`/games/${gameId}/events`)
+      .send({
+        type: "game.resume",
+        source: "human",
+        actor: { kind: "user", id: "usr_01HX" },
+        payload: { at: "2026-04-12T00:20:00.000Z" },
+      })
+      .expect(400);
+    expect(rejected.body.message).toMatch(/only valid from suspended/);
+  });
+
+  it("reads regulation from the rules stored in the log", async () => {
+    const gameId = await schedule();
+    await start(gameId, { rules: { innings: 7 } });
+    await append(gameId, ballInPlay(1));
+    await advanceTo(gameId, 8, "top");
+
+    const finished = await post(`/games/${gameId}/finish`)
+      .send({ reason: "completed" })
+      .expect(201);
+    expect(finished.body.state).toMatchObject({ status: "final" });
   });
 
   it("rejects an invalid schedule and an invalid finish reason", async () => {

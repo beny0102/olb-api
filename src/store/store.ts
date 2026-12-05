@@ -1,4 +1,4 @@
-import type { StoredEvent } from "../domain/fold.js";
+import type { StoredEvent } from "@olb/contract/domain";
 
 export interface GameRecord {
   id: string;
@@ -81,7 +81,10 @@ export interface EventStore {
    * The callback runs inside the critical section so `build(seq)` cannot
    * observe a sequence number that another writer later reuses.
    */
-  append(gameId: string, build: (seq: number) => StoredEvent): Promise<StoredEvent>;
+  append(
+    gameId: string,
+    build: (seq: number, events: readonly StoredEvent[]) => StoredEvent,
+  ): Promise<StoredEvent>;
 
   listEvents(gameId: string, fromSeq: number): Promise<StoredEvent[]>;
 
