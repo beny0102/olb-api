@@ -18,4 +18,11 @@ describe("createPool", () => {
     expect(pool.listenerCount("error")).toBe(1);
     expect(() => pool.emit("error", new Error("simulated idle-client failure"))).not.toThrow();
   });
+
+  it("uses the SSL choice passed by the application", async () => {
+    const pool = createPool("postgres://olb:olb@127.0.0.1:1/olb", true);
+    pools.push(pool);
+
+    expect(pool.options.ssl).toEqual({ rejectUnauthorized: false });
+  });
 });

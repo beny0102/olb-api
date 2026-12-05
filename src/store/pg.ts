@@ -14,11 +14,14 @@ const logger = new Logger("PostgresPool");
  * unhandled error and terminates the process. The pool discards that client;
  * readiness checks report the outage until Postgres is reachable again.
  */
-export function createPool(url: string): pg.Pool {
+export function createPool(
+  url: string,
+  ssl = process.env.PGSSL === "true",
+): pg.Pool {
   const pool = new pg.Pool({
     connectionString: url,
     max: 10,
-    ssl: process.env.PGSSL === "true" ? { rejectUnauthorized: false } : undefined,
+    ssl: ssl ? { rejectUnauthorized: false } : undefined,
   });
   pool.on("error", () => {
     logger.error("Postgres pool discarded an idle client after a connection error");

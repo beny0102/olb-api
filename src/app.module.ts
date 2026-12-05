@@ -136,7 +136,7 @@ import { RequestLoggingInterceptor } from "./observability/request-logging.inter
         const url = config.databaseUrl;
         if (!url) return null;
 
-        const pool = createPool(url);
+        const pool = createPool(url, config.pgSsl);
         await runMigrations(pool);
         return pool;
       },
