@@ -52,7 +52,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: beny0102/olb-contract
-          ref: v0.2.0
+          ref: v0.3.0
           path: olb-contract
 
       - uses: actions/setup-node@v4
