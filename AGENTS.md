@@ -6,8 +6,8 @@ The event log is the source of truth. `GET /state`, `/boxscore` and `/standings`
 are recomputed from events, never stored. A correction is a new event
 (`revisionOf` / `amendment`); the log is append-only.
 
-Events are parsed with `parseAnyEvent` from the published `@olb/contract`
-before they are stored; known types are still validated strictly. The contract
+Events are parsed with `parseAnyEvent` from the local `@olb/contract` package
+(`file:../olb-contract`) before they are stored; known types are still validated strictly. The contract
 is open: unknown fields survive, and a well-formed event of an unknown type is
 accepted, stored and ignored by the fold.
 
@@ -24,12 +24,13 @@ accepted, stored and ignored by the fold.
 
 ```sh
 npm install
+npm run lint
 npm run typecheck
 npm test
 npm run build
 ```
 
-API port is 3001 (web 3000, scorer 3002).
+API port is 3001; the web portal and the `/score` scorer run on 3000.
 
 ## Language
 
