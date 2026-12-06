@@ -1,7 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import type { StoredEvent } from "@olb/contract/domain";
 import { uuidv7 } from "../domain/uuid7.js";
-import { GameNotFoundError, UniqueViolationError } from "./errors.js";
+import { EventIdConflictError, GameNotFoundError, UniqueViolationError } from "./errors.js";
 import type {
   CreateEventRedactionInput,
   CreateGameInput,
@@ -28,6 +28,7 @@ export class MemoryEventStore implements EventStore {
   private readonly events = new Map<string, StoredEvent[]>();
   private readonly eventsById = new Map<string, StoredEvent>();
   private readonly tails = new Map<string, Promise<unknown>>();
+  private readonly eventTails = new Map<string, Promise<unknown>>();
   private readonly proposals = new Map<string, ProposalRecord>();
   private readonly proposalsByGame = new Map<string, string[]>();
   private readonly redactions = new Map<string, EventRedactionRecord>();
@@ -109,14 +110,31 @@ export class MemoryEventStore implements EventStore {
 
   async append(
     gameId: string,
-    build: (seq: number, events: readonly StoredEvent[]) => StoredEvent,
+    build: (seq: number, events: readonly StoredEvent[]) => StoredEvent | Promise<StoredEvent>,
   ): Promise<StoredEvent> {
-    const previous = this.tails.get(gameId) ?? Promise.resolve();
-    const run = previous.then(() => this.appendNow(gameId, build));
+    return (await this.appendIdempotent(gameId, null, build)).event;
+  }
+
+  async appendIdempotent(
+    gameId: string,
+    eventId: string | null,
+    build: (seq: number, events: readonly StoredEvent[]) => StoredEvent | Promise<StoredEvent>,
+  ): Promise<{ event: StoredEvent; created: boolean }> {
+    const waits = [
+      this.tails.get(gameId) ?? Promise.resolve(),
+      eventId === null ? Promise.resolve() : (this.eventTails.get(eventId) ?? Promise.resolve()),
+    ];
+    const run = Promise.all(waits).then(() => this.appendNow(gameId, eventId, build));
     this.tails.set(
       gameId,
       run.catch(() => undefined),
     );
+    if (eventId !== null) {
+      this.eventTails.set(
+        eventId,
+        run.catch(() => undefined),
+      );
+    }
     return run;
   }
 
@@ -245,19 +263,28 @@ export class MemoryEventStore implements EventStore {
     return;
   }
 
-  private appendNow(
+  private async appendNow(
     gameId: string,
-    build: (seq: number, events: readonly StoredEvent[]) => StoredEvent,
-  ): StoredEvent {
+    eventId: string | null,
+    build: (seq: number, events: readonly StoredEvent[]) => StoredEvent | Promise<StoredEvent>,
+  ): Promise<{ event: StoredEvent; created: boolean }> {
     const game = this.games.get(gameId);
     const log = this.events.get(gameId);
     if (!game || !log) throw new GameNotFoundError(gameId);
 
+    if (eventId !== null) {
+      const stored = this.eventsById.get(eventId);
+      if (stored !== undefined) {
+        if (stored.gameId === gameId) return { event: stored, created: false };
+        throw new EventIdConflictError(eventId, stored.gameId);
+      }
+    }
+
     const seq = game.lastSeq + 1;
-    const event = build(seq, log);
+    const event = await build(seq, log);
     log.push(event);
     this.eventsById.set(event.id, event);
     game.lastSeq = seq;
-    return event;
+    return { event, created: true };
   }
 }

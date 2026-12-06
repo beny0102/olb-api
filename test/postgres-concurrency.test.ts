@@ -88,6 +88,22 @@ describe.skipIf(!enabled)("service concurrency on Postgres", () => {
     return created.body.id as string;
   }
 
+  function pitch(id: string) {
+    return {
+      id,
+      type: "pitch",
+      source: "human",
+      actor: { kind: "user", id: "usr_01HX" },
+      payload: {
+        pitchNo: 1,
+        batter: "0192f3d0-0000-7000-8000-000000000100",
+        pitcher: "0192f3d0-0000-7000-8000-000000000128",
+        count: { balls: 0, strikes: 0 },
+        call: "S",
+      },
+    };
+  }
+
   it("lets a concurrent append win the race against delete, never losing the event", async () => {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const gameId = await createCatalogGame();
@@ -142,6 +158,74 @@ describe.skipIf(!enabled)("service concurrency on Postgres", () => {
         .expect(200);
       expect(events.body.filter((event: { type: string }) => event.type === "game.end")).toHaveLength(1);
     }
+  });
+
+  it("returns the same stored event for two concurrent duplicate posts", async () => {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const gameId = await createStandaloneGame();
+      await send("post", `/games/${gameId}/start`).send({}).expect(201);
+      const event = pitch(uuidv7());
+
+      const [first, second] = await Promise.all([
+        send("post", `/games/${gameId}/events`)
+          .send(event)
+          .then((response) => response),
+        send("post", `/games/${gameId}/events`)
+          .send(structuredClone(event))
+          .then((response) => response),
+      ]);
+
+      expect([first.status, second.status]).toEqual([201, 201]);
+      expect(second.body).toEqual(first.body);
+      expect(first.body.seq).toBe(1);
+
+      const events = await request(app.getHttpServer())
+        .get(`/games/${gameId}/events`)
+        .expect(200);
+      expect(
+        events.body.filter((stored: { id: string }) => stored.id === event.id),
+      ).toHaveLength(1);
+    }
+  });
+
+  it("returns a stored event on retry after later events move the state", async () => {
+    const gameId = await createStandaloneGame();
+    await send("post", `/games/${gameId}/start`).send({}).expect(201);
+    const event = pitch(uuidv7());
+    const first = await send("post", `/games/${gameId}/events`)
+      .send(event)
+      .expect(201);
+
+    await send("post", `/games/${gameId}/finish`)
+      .send({ reason: "forfeit", finalScore: { home: 0, away: 0 } })
+      .expect(201);
+
+    const retry = await send("post", `/games/${gameId}/events`)
+      .send(event)
+      .expect(201);
+    expect(retry.body).toEqual(first.body);
+
+    const events = await request(app.getHttpServer())
+      .get(`/games/${gameId}/events`)
+      .expect(200);
+    expect(events.body).toHaveLength(3);
+    expect(
+      events.body.filter((stored: { id: string }) => stored.id === event.id),
+    ).toHaveLength(1);
+  });
+
+  it("rejects an event id reused in another game", async () => {
+    const firstGame = await createStandaloneGame();
+    const secondGame = await createStandaloneGame();
+    await send("post", `/games/${firstGame}/start`).send({}).expect(201);
+    await send("post", `/games/${secondGame}/start`).send({}).expect(201);
+    const event = pitch(uuidv7());
+
+    await send("post", `/games/${firstGame}/events`).send(event).expect(201);
+    const conflict = await send("post", `/games/${secondGame}/events`)
+      .send(event)
+      .expect(409);
+    expect(conflict.body.code).toBe("event_id_conflict");
   });
 
   it("rejects a second start and state-changing events after a terminal state", async () => {

@@ -103,8 +103,22 @@ export interface EventStore {
    */
   append(
     gameId: string,
-    build: (seq: number, events: readonly StoredEvent[]) => StoredEvent,
+    build: (seq: number, events: readonly StoredEvent[]) => StoredEvent | Promise<StoredEvent>,
   ): Promise<StoredEvent>;
+
+  /**
+   * Appends one event while honouring a client-generated id.
+   *
+   * The lookup and the append run in the same critical section, so a retry
+   * observes an event stored by an earlier request even when newer events have
+   * moved the game state. An id owned by another game is a conflict, never an
+   * alias.
+   */
+  appendIdempotent(
+    gameId: string,
+    eventId: string | null,
+    build: (seq: number, events: readonly StoredEvent[]) => StoredEvent | Promise<StoredEvent>,
+  ): Promise<{ event: StoredEvent; created: boolean }>;
 
   listEvents(gameId: string, fromSeq: number, limit?: number): Promise<StoredEvent[]>;
   countEvents(gameId: string, fromSeq?: number): Promise<number>;

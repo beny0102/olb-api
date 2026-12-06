@@ -2,7 +2,7 @@ import { PRIVATE_FIELDS } from "@olb/contract";
 import type { StoredEvent } from "@olb/contract/domain";
 import { PostgresAuditStore } from "../audit/audit.store.js";
 import { uuidv7 } from "../domain/uuid7.js";
-import { GameNotFoundError } from "./errors.js";
+import { EventIdConflictError, GameNotFoundError } from "./errors.js";
 import { isConnectionSource, type Queryable } from "./queryable.js";
 import type {
   CreateEventRedactionInput,
@@ -197,8 +197,16 @@ export class PostgresEventStore implements EventStore {
 
   async append(
     gameId: string,
-    build: (seq: number, events: readonly StoredEvent[]) => StoredEvent,
+    build: (seq: number, events: readonly StoredEvent[]) => StoredEvent | Promise<StoredEvent>,
   ): Promise<StoredEvent> {
+    return (await this.appendIdempotent(gameId, null, build)).event;
+  }
+
+  async appendIdempotent(
+    gameId: string,
+    eventId: string | null,
+    build: (seq: number, events: readonly StoredEvent[]) => StoredEvent | Promise<StoredEvent>,
+  ): Promise<{ event: StoredEvent; created: boolean }> {
     return this.inTransaction(async (db) => {
       const { rows } = await db.query<{ seq: number }>(
         `SELECT seq FROM games WHERE id = $1 FOR UPDATE`,
@@ -207,6 +215,14 @@ export class PostgresEventStore implements EventStore {
       const row = rows[0];
       if (!row) throw new GameNotFoundError(gameId);
 
+      if (eventId !== null) {
+        const stored = await this.findEventByIdUsing(db, eventId);
+        if (stored !== null) {
+          if (stored.gameId === gameId) return { event: stored.event, created: false };
+          throw new EventIdConflictError(eventId, stored.gameId);
+        }
+      }
+
       const seq = row.seq + 1;
       // Read the applied suffix inside the row lock: validation must see the
       // same log this append will extend, even when another replica writes.
@@ -214,7 +230,7 @@ export class PostgresEventStore implements EventStore {
         `SELECT body FROM events WHERE game_id = $1 ORDER BY seq ASC`,
         [gameId],
       );
-      const event = build(
+      const event = await build(
         seq,
         eventRows.map((eventRow) => eventRow.body),
       );
@@ -225,7 +241,7 @@ export class PostgresEventStore implements EventStore {
         event,
       ]);
       await db.query(`UPDATE games SET seq = $2 WHERE id = $1`, [gameId, seq]);
-      return event;
+      return { event, created: true };
     });
   }
 
@@ -271,11 +287,19 @@ export class PostgresEventStore implements EventStore {
   }
 
   async findEventById(id: string): Promise<StoredEvent | null> {
-    const { rows } = await this.db.query<{ body: StoredEvent }>(
-      `SELECT body FROM events WHERE body->>'id' = $1 LIMIT 1`,
+    return (await this.findEventByIdUsing(this.db, id))?.event ?? null;
+  }
+
+  private async findEventByIdUsing(
+    db: Queryable,
+    id: string,
+  ): Promise<{ gameId: string; event: StoredEvent } | null> {
+    const { rows } = await db.query<{ game_id: string; body: StoredEvent }>(
+      `SELECT game_id, body FROM events WHERE body->>'id' = $1 LIMIT 1`,
       [id],
     );
-    return rows[0]?.body ?? null;
+    const row = rows[0];
+    return row ? { gameId: row.game_id, event: row.body } : null;
   }
 
   async createProposal(input: CreateProposalInput): Promise<ProposalRecord> {

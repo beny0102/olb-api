@@ -32,7 +32,7 @@ import {
   type GameBoxScore,
 } from "./box-score-view.js";
 import { isUuidV7, uuidv7 } from "../domain/uuid7.js";
-import { GameNotFoundError } from "../store/errors.js";
+import { EventIdConflictError, GameNotFoundError } from "../store/errors.js";
 import {
   LEAGUE_STORE,
   type LeagueStore,
@@ -412,45 +412,50 @@ export class GamesService {
     assertGameId(id);
     assertEventBodySize(body);
     const input = assertObject(body);
-
-    // A client-generated id makes a retried POST idempotent: the stored event
-    // wins, even if the retry carries a different payload. Reusing an id in a
-    // different game is a conflict, not an alias.
-    if (typeof input.id === "string") {
-      const existing = await this.store.findEventById(input.id);
-      if (existing) {
-        if (existing.gameId === id) return existing;
-        throw apiError(409, "event_id_conflict", "event id belongs to another game");
-      }
-    }
+    const eventId = typeof input.id === "string" ? input.id : null;
 
     try {
-      // Cross-event references are checked before the append so an amendment
-      // or a revision can never point at a missing, foreign, later or
-      // amendment event. The store still assigns `seq` atomically. An
-      // amendment whose target is resolved by id is normalised here: the
-      // server rewrites its compatibility `targetSeq` to the target's real
-      // sequence before the event is stored.
-      let eventInput = input;
-      if (input.type === "amendment" || typeof input.revisionOf === "string") {
-        const events = await this.store.listEvents(id, 0);
-        eventInput = await this.normalizeCorrectionTargets(id, events, input);
+      // The store looks up a client-generated id under the same lock that
+      // extends the log. A retry therefore wins over validation against newer
+      // state: the stored event is returned before the callback builds or
+      // validates anything. Reusing an id in a different game is a conflict.
+      const result = await this.store.appendIdempotent(
+        id,
+        eventId,
+        async (seq, current) => {
+          // Cross-event references are checked inside the critical section so
+          // an amendment or a revision can never point at a missing, foreign,
+          // later or amendment event. An amendment whose target is resolved by
+          // id is normalised here: the server rewrites its compatibility
+          // `targetSeq` to the target's real sequence before the event is
+          // stored.
+          let eventInput = input;
+          if (input.type === "amendment" || typeof input.revisionOf === "string") {
+            eventInput = await this.normalizeCorrectionTargets(id, current, input);
+          }
+          const built = this.buildEvent(id, seq, eventInput);
+          this.validateAppend(current, built);
+          return built;
+        },
+      );
+      if (result.created) {
+        this.metrics?.recordEventAppend();
+        await this.publishState(id);
       }
-
-      const event = await this.store.append(id, (seq, current) => {
-        const built = this.buildEvent(id, seq, eventInput);
-        this.validateAppend(current, built);
-        return built;
-      });
-      this.metrics?.recordEventAppend();
-      await this.publishState(id);
-      return event;
+      return result.event;
     } catch (error) {
-      // Two concurrent retries can both miss the first lookup. The unique
-      // index lets only one append; the loser adopts the winner's event.
-      if (!isUniqueViolation(error) || typeof input.id !== "string") throw error;
-      const stored = await this.store.findEventById(input.id);
+      if (error instanceof EventIdConflictError) {
+        throw apiError(409, "event_id_conflict", error.message);
+      }
+      // Two concurrent retries in different games can both miss the first
+      // lookup. The unique index lets only one append; the loser adopts the
+      // winner's event when it belongs to this game and conflicts otherwise.
+      if (!isUniqueViolation(error) || eventId === null) throw error;
+      const stored = await this.store.findEventById(eventId);
       if (stored && stored.gameId === id) return stored;
+      if (stored) {
+        throw apiError(409, "event_id_conflict", "event id belongs to another game");
+      }
       throw error;
     }
   }

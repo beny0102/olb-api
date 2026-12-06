@@ -5,6 +5,17 @@ export class GameNotFoundError extends Error {
   }
 }
 
+/** An event id already belongs to a different game. */
+export class EventIdConflictError extends Error {
+  constructor(
+    readonly eventId: string,
+    readonly gameId: string,
+  ) {
+    super(`event id ${eventId} belongs to another game`);
+    this.name = "EventIdConflictError";
+  }
+}
+
 /**
  * Raised by the in-memory stores for the natural-key conflicts Postgres
  * reports as SQLSTATE 23505, so services see one error shape in both stores.
