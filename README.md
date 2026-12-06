@@ -1482,6 +1482,8 @@ npm run test:coverage
 npm run dev         # tsc --watch plus node --watch on dist/main.js
 ```
 
+Commits need a DCO sign-off: use `git commit -s`; CI checks it.
+
 ### Running the full suite
 
 The Postgres and Redis integration suites are skipped unless their URLs are
