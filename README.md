@@ -1339,8 +1339,8 @@ Three properties are worth stating explicitly:
   `/standings` are recomputed from events, never stored, so a corrected or
   amended event changes history the same way for every consumer (whitepaper P4).
 - **Validation happens once, at the boundary.** Events are parsed with the
-  published contract before they are stored, so an invalid `call` code or a
-  missing actor never reaches the log.
+  local contract checkout (tag `v0.4.0`) before they are stored, so an invalid
+  `call` code or a missing actor never reaches the log.
 - **Unknown fields and event types survive.** The contract is open; a newer
   scorekeeper can send a field this build does not know and the API stores it
   untouched. A well-formed event whose `type` this build does not know is
